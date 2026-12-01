@@ -3984,7 +3984,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
     def _lock_queued_event_records(
         self, *, dag_id: str, limit: int, session: Session
-    ) -> Sequence[Row[tuple[EventDagRunQueue, bool]]]:
+    ) -> Sequence[Row[*tuple[EventDagRunQueue, bool]]]:  # type: ignore[type-arg]
         """
         Lock and return the Dag's queued event rows, lowest event id first, skipping rows held elsewhere.
 
