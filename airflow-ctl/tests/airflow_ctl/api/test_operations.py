@@ -60,12 +60,14 @@ from airflowctl.api.datamodels.generated import (
     ConnectionResponse,
     ConnectionTestResponse,
     CreateAssetEventsBody,
+    CreateEventBody,
     DAGCollectionResponse,
     DAGDetailsResponse,
     DAGPatchBody,
     DAGResponse,
     DagRunAssetReference,
     DAGRunCollectionResponse,
+    DagRunEventReference,
     DAGRunResponse,
     DagRunState,
     DagRunTriggeredByType,
@@ -82,10 +84,14 @@ from airflowctl.api.datamodels.generated import (
     DagWarningType,
     DryRunBackfillCollectionResponse,
     DryRunBackfillResponse,
+    EventResponse,
+    EventSummaryCollectionResponse,
+    EventSummaryResponse,
     ImportErrorCollectionResponse,
     ImportErrorResponse,
     JobCollectionResponse,
     JobResponse,
+    JsonValue,
     PluginCollectionResponse,
     PluginImportErrorCollectionResponse,
     PluginImportErrorResponse,
@@ -2161,6 +2167,106 @@ class TestTolerantModelBuilderCoversAllGeneratedModels:
         twin = _tolerant_model(ConnectionResponse)
 
         assert twin.model_fields["schema_"].alias == "schema"
+
+
+class TestEventsOperations:
+    event_id: int = 1
+    event_response = EventResponse(
+        id=event_id,
+        source="github",
+        type="pull_request.labeled",
+        dedup_key="delivery-1",
+        keys={"repo": "apache/airflow"},
+        payload={"action": JsonValue("labeled")},
+        occurred_at=datetime.datetime(2025, 1, 1, 0, 0, 0),
+        received_at=datetime.datetime(2025, 1, 1, 0, 0, 1),
+        triggered_dagruns=[
+            DagRunEventReference(
+                dag_id="dag_id",
+                run_id="event_triggered__2025-01-01T00:00:01+00:00",
+                state="queued",
+                start_date=None,
+                end_date=None,
+                run_after=datetime.datetime(2025, 1, 1, 0, 0, 1),
+                logical_date=None,
+            )
+        ],
+    )
+    event_fields = {
+        "source": "github",
+        "type": "pull_request.labeled",
+        "dedup_key": "delivery-1",
+        "keys": {"repo": "apache/airflow"},
+        "payload": {"action": "labeled", "milestone": None},
+        "occurred_at": "2025-01-01T00:00:00Z",
+    }
+
+    def test_get(self):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == f"/api/v2/events/{self.event_id}"
+            return httpx.Response(200, json=json.loads(self.event_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.events.get(self.event_id)
+        assert response == self.event_response
+
+    def test_list(self):
+        events_collection_response = EventSummaryCollectionResponse(
+            events=[EventSummaryResponse(**self.event_response.model_dump(exclude={"payload"}))],
+            total_entries=1,
+        )
+
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/api/v2/events"
+            assert request.url.params["order_by"] == "id"
+            return httpx.Response(200, json=json.loads(events_collection_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.events.list()
+        assert response == events_collection_response
+
+    @pytest.mark.parametrize(
+        "status_code",
+        [pytest.param(201, id="new-event"), pytest.param(200, id="repeated-delivery")],
+    )
+    def test_create(self, status_code):
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert request.method == "POST"
+            assert request.url.path == "/api/v2/events"
+            return httpx.Response(status_code, json=json.loads(self.event_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        response = client.events.create(event=CreateEventBody(source="github", type="pull_request.labeled"))
+        assert response == self.event_response
+
+    @pytest.mark.parametrize(
+        ("event", "expected_body"),
+        [
+            pytest.param(
+                # What the generated command passes when the optional flags are omitted.
+                CreateEventBody(
+                    source="github",
+                    type="pull_request.labeled",
+                    dedup_key=None,
+                    keys=None,
+                    payload=None,
+                    occurred_at=None,
+                ),
+                {"source": "github", "type": "pull_request.labeled"},
+                id="optional-fields-left-none",
+            ),
+            pytest.param(CreateEventBody.model_validate(event_fields), event_fields, id="every-field"),
+        ],
+    )
+    def test_create_request_body(self, event, expected_body):
+        # The server rejects a null ``keys`` or ``payload``, so a field left None must be omitted,
+        # while a null inside the payload is the producer's data and must be sent as it is.
+        def handle_request(request: httpx.Request) -> httpx.Response:
+            assert json.loads(request.content) == expected_body
+            return httpx.Response(201, json=json.loads(self.event_response.model_dump_json()))
+
+        client = make_api_client(transport=httpx.MockTransport(handle_request))
+        client.events.create(event=event)
 
 
 class TestJobsOperations:

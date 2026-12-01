@@ -35,9 +35,10 @@ from airflow.models.asset import (
 )
 from airflow.models.dag import DagModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.event import EventSubscriptionModel
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
 from airflow.providers.standard.operators.empty import EmptyOperator
-from airflow.sdk import Asset, AssetAlias
+from airflow.sdk import Asset, AssetAlias, EventSubscription
 from airflow.serialization.definitions.assets import SerializedAssetAlias
 from airflow.utils.state import TaskInstanceState
 
@@ -268,3 +269,15 @@ def test_remove_reference_for_inactive_dag(
     _simulate_soft_dag_deletion("test2")
     remove_references_to_deleted_dags(session=session)
     assert set(session.execute(select_stmt)) == set()
+
+
+@pytest.mark.usefixtures("testing_dag_bundle")
+def test_remove_reference_for_inactive_dag_removes_event_subscriptions(dag_maker, session):
+    for dag_id in ("kept", "removed"):
+        with dag_maker(dag_id=dag_id, schedule=EventSubscription(source="github", type="push")):
+            EmptyOperator(task_id="t1")
+    session.execute(update(DagModel).where(DagModel.dag_id == "removed").values(is_stale=True))
+
+    remove_references_to_deleted_dags(session=session)
+
+    assert session.scalars(select(EventSubscriptionModel.dag_id)).all() == ["kept"]

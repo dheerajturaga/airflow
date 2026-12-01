@@ -81,6 +81,7 @@ from airflow.providers.fab.www.security.permissions import (
     RESOURCE_DAG_BUNDLE,
     RESOURCE_DAG_RUN,
     RESOURCE_DOCS,
+    RESOURCE_EVENT,
     RESOURCE_JOB,
     RESOURCE_PLUGIN,
     RESOURCE_PROVIDER,
@@ -175,6 +176,7 @@ IS_AUTHORIZED_METHODS_SIMPLE = {
     "is_authorized_asset": RESOURCE_ASSET,
     "is_authorized_asset_alias": RESOURCE_ASSET_ALIAS,
     "is_authorized_backfill": RESOURCE_BACKFILL,
+    "is_authorized_event": RESOURCE_EVENT,
     "is_authorized_variable": RESOURCE_VARIABLE,
 }
 
@@ -1197,6 +1199,22 @@ class TestFabAuthManager:
                     )
                 ]
                 if hasattr(MenuItem, "DEADLINES")
+                else []
+            ),
+            *(
+                [
+                    (
+                        [MenuItem.EVENTS],
+                        [(ACTION_CAN_ACCESS_MENU, RESOURCE_EVENT)],
+                        [MenuItem.EVENTS],
+                    ),
+                    (
+                        [MenuItem.EVENTS],
+                        [(ACTION_CAN_READ, RESOURCE_EVENT)],
+                        [],
+                    ),
+                ]
+                if hasattr(MenuItem, "EVENTS")
                 else []
             ),
             # The menu entry follows the bundle resource where Airflow has the bundles view, and Dag

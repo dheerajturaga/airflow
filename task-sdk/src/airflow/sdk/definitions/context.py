@@ -108,6 +108,8 @@ class Context(TypedDict, total=False):
     ti: RuntimeTaskInstanceProtocol
     # triggering_asset_events: Mapping[str, Collection[AssetEvent | AssetEventPydantic]]
     triggering_asset_events: Any
+    # triggering_events: list[TriggeringEvent]
+    triggering_events: Any
     try_number: NotRequired[int | None]
     ts: str
     ts_nodash: str

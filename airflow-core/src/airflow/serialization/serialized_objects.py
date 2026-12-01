@@ -68,6 +68,7 @@ from airflow.sdk.definitions.asset import (
     BaseAsset,
 )
 from airflow.sdk.definitions.deadline import DeadlineAlert
+from airflow.sdk.definitions.event import EventSubscription, FromRun
 from airflow.sdk.definitions.external_clear import DeclaresExternalClearTarget  # noqa: SDK001
 from airflow.sdk.definitions.mappedoperator import MappedOperator
 from airflow.sdk.definitions.operator_resources import Resources
@@ -79,6 +80,8 @@ from airflow.serialization.dag_dependency import DagDependency
 from airflow.serialization.decoders import (
     decode_asset_like,
     decode_deadline_alert,
+    decode_event_subscription,
+    decode_from_run,
     decode_relativedelta,
     decode_timetable,
 )
@@ -91,6 +94,7 @@ from airflow.serialization.definitions.assets import (
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
+from airflow.serialization.definitions.event import SerializedEventSubscription, SerializedFromRun
 from airflow.serialization.definitions.node import DAGNode
 from airflow.serialization.definitions.operatorlink import XComOperatorLink
 from airflow.serialization.definitions.param import SerializedParam, SerializedParamsDict
@@ -104,7 +108,9 @@ from airflow.serialization.encoders import (
     coerce_to_core_timetable,
     encode_asset_like,
     encode_deadline_alert,
+    encode_event_subscription,
     encode_expand_input,
+    encode_from_run,
     encode_relativedelta,
     encode_timetable,
     encode_timezone,
@@ -630,6 +636,12 @@ class BaseSerialization:
         elif isinstance(var, (BaseAsset, SerializedAssetBase)):
             serialized_asset = encode_asset_like(var)
             return cls._encode(serialized_asset, type_=serialized_asset.pop("__type"))
+        elif isinstance(var, (EventSubscription, SerializedEventSubscription)):
+            serialized_subscription = encode_event_subscription(var)
+            return cls._encode(serialized_subscription, type_=serialized_subscription.pop("__type"))
+        elif isinstance(var, (FromRun, SerializedFromRun)):
+            serialized_from_run = encode_from_run(var)
+            return cls._encode(serialized_from_run, type_=serialized_from_run.pop("__type"))
         elif isinstance(var, Connection):
             return cls._encode(var.to_dict(validate=True), type_=DAT.CONNECTION)
         elif isinstance(var, TaskCallbackRequest):
@@ -720,6 +732,10 @@ class BaseSerialization:
             return _XComRef(var)  # Delay deserializing XComArg objects until we have the entire DAG.
         elif type_ in (DAT.ASSET, DAT.ASSET_ALIAS, DAT.ASSET_ALL, DAT.ASSET_ANY, DAT.ASSET_REF):
             return decode_asset_like(encoded_var)
+        elif type_ == DAT.EVENT_SUBSCRIPTION:
+            return decode_event_subscription(encoded_var)
+        elif type_ == DAT.FROM_RUN:
+            return decode_from_run(encoded_var)
         elif type_ == DAT.CONNECTION:
             return Connection(**var)
         elif type_ == DAT.TASK_CALLBACK_REQUEST:
@@ -2459,6 +2475,14 @@ class LazyDeserializedDAG(pydantic.BaseModel):
     @property
     def timetable(self) -> Timetable:
         return decode_timetable(self.data["dag"]["timetable"])
+
+    @property
+    def event_subscriptions(self) -> list[SerializedEventSubscription]:
+        """The schedule event subscriptions of an event-triggered Dag, otherwise empty."""
+        timetable = self.timetable
+        if not timetable.event_triggered:
+            return []
+        return list(timetable.event_subscriptions)
 
     @property
     def has_task_concurrency_limits(self) -> bool:

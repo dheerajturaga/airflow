@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         ConnectionDetails,
         DagAccessEntity,
         DagDetails,
+        EventDetails,
         PoolDetails,
         TeamDetails,
         VariableDetails,
@@ -192,6 +193,16 @@ class AwsAuthManager(BaseAuthManager[AwsAuthManagerUser]):
         asset_alias_id = details.id if details else None
         return self.avp_facade.is_authorized(
             method=method, entity_type=AvpEntities.ASSET_ALIAS, user=user, entity_id=asset_alias_id
+        )
+
+    def is_authorized_event(
+        self, *, method: ResourceMethod, user: AwsAuthManagerUser, details: EventDetails | None = None
+    ) -> bool:
+        # The event source stands in for the entity id. Core sets no source yet (see ``EventDetails``),
+        # so every request is checked without an entity id and a policy cannot decide per source.
+        source = details.source if details else None
+        return self.avp_facade.is_authorized(
+            method=method, entity_type=AvpEntities.EVENT, user=user, entity_id=source
         )
 
     def is_authorized_pool(

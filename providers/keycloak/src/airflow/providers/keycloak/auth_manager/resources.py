@@ -34,6 +34,7 @@ class KeycloakResource(Enum):
     CONNECTION = "Connection"
     CUSTOM = "Custom"
     DAG = "Dag"
+    EVENT = "Event"
     MENU = "Menu"
     POOL = "Pool"
     TEAM = "Team"

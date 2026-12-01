@@ -17,9 +17,12 @@
  * under the License.
  */
 import "@testing-library/jest-dom/vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it, vi } from "vitest";
 
+import { eventSubscriptions } from "src/mocks/handlers/events";
+import { server } from "src/mocks/server";
 import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Schedule } from "./Schedule";
@@ -54,5 +57,54 @@ describe("Schedule", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("lists the subscriptions an event-scheduled Dag runs on in its tooltip, fetched once it opens", async () => {
+    const requests: Array<string> = [];
+
+    server.use(
+      http.get("/api/v2/dags/:dagId/eventSubscriptions", ({ params }) => {
+        requests.push(String(params.dagId));
+
+        return HttpResponse.json({
+          event_subscriptions: [
+            ...eventSubscriptions,
+            // Not part of the schedule: a task of the same Dag waiting for another event.
+            { ...eventSubscriptions[0], id: 3, kind: "wait", task_id: "wait", type: "check_suite.completed" },
+          ],
+          total_entries: 3,
+        });
+      }),
+    );
+    render(
+      <Schedule
+        assetExpression={undefined}
+        dagId="deploy_preview"
+        timetableDescription="Triggered by events"
+        timetablePartitioned={false}
+        timetableSummary="Event"
+      />,
+      { wrapper: BaseWrapper },
+    );
+    const trigger = screen.getByText("Event");
+
+    expect(requests).toEqual([]);
+
+    fireEvent.focus(trigger);
+    fireEvent.pointerEnter(trigger);
+
+    const tooltip = await screen.findByRole("tooltip", undefined, { timeout: 5000 });
+
+    expect(tooltip).toHaveTextContent("Triggered by events");
+    await waitFor(
+      () =>
+        expect(tooltip).toHaveTextContent(
+          "github / pull_request.labeled (label=preview, repo=apache/airflow)",
+        ),
+      { timeout: 5000 },
+    );
+    expect(tooltip).toHaveTextContent("github / pull_request.reopened");
+    expect(tooltip).not.toHaveTextContent("check_suite.completed");
+    expect(requests).toEqual(["deploy_preview"]);
   });
 });

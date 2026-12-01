@@ -48,6 +48,7 @@ from airflowctl.api.operations import (
     ConnectionsOperations,
     DagRunOperations,
     DagsOperations,
+    EventsOperations,
     PoolsOperations,
     ServerResponseError,
 )
@@ -1543,6 +1544,35 @@ class TestCliConfigMethods:
         assert mocked_print_as.call_args.kwargs["data"] == [
             {"status": False, "message": "Connection refused"}
         ]
+
+    @mock.patch.object(AirflowConsole, "print_as", autospec=True)
+    @mock.patch.object(EventsOperations, "create", autospec=True)
+    def test_events_create_parses_keys_and_payload_as_json_objects(self, mocked_create, mocked_print_as):
+        """``keys`` and ``payload`` are ``dict[str, str]`` and ``dict[str, JsonValue]``, not ``dict[str, Any]``."""
+        mocked_create.return_value = None
+        args = cli_parser.get_parser().parse_args(
+            [
+                "events",
+                "create",
+                "--source",
+                "github",
+                "--type",
+                "pull_request.labeled",
+                "--keys",
+                '{"repo": "apache/airflow"}',
+                "--payload",
+                '{"action": "labeled", "milestone": null}',
+            ]
+        )
+
+        args.func(args, api_client=mock.MagicMock(spec=Client))
+
+        assert mocked_create.call_args.kwargs["event"].model_dump(mode="json", exclude_none=True) == {
+            "source": "github",
+            "type": "pull_request.labeled",
+            "keys": {"repo": "apache/airflow"},
+            "payload": {"action": "labeled", "milestone": None},
+        }
 
     @mock.patch.object(AirflowConsole, "print_as", autospec=True)
     @mock.patch.object(ConnectionsOperations, "create_defaults", autospec=True)

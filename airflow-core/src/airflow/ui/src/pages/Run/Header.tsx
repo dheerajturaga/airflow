@@ -40,12 +40,14 @@ import RenderedJsonField from "src/components/RenderedJsonField";
 import { RunTypeIcon } from "src/components/RunTypeIcon";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
+import { TriggeringEventLinks } from "src/components/TriggeringEventLinks";
 
 import { SearchParamsKeys } from "src/constants/searchParams";
 import { useHasGridSelection } from "src/context/gridSelection";
 import { usePluginActions } from "src/hooks/usePluginActions";
 import { useShowTeam } from "src/hooks/useShowTeam";
 import { useDagRunNote } from "src/queries/useDagRunNote";
+import { useTriggeringEvents } from "src/queries/useTriggeringEvents";
 import { hasDagRunConfig, useDurationFormat } from "src/utils";
 
 import { DeadlineStatus } from "./DeadlineStatus";
@@ -65,6 +67,8 @@ export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
 
   const { data: alertData } = useDeadlinesServiceGetDagDeadlineAlerts({ dagId });
   const hasDeadlineAlerts = (alertData?.total_entries ?? 0) > 0;
+
+  const triggeringEvents = useTriggeringEvents({ dagId, dagRunId, runType: dagRun.run_type });
 
   return (
     <Box display="flex" flexDirection="column" gap={2}>
@@ -129,6 +133,14 @@ export const Header = ({ dagRun }: { readonly dagRun: DAGRunResponse }) => {
                       <Text>{dagRun.triggering_user_name}</Text>
                     </RouterLink>
                   ),
+                },
+              ]),
+          ...(triggeringEvents.length === 0
+            ? []
+            : [
+                {
+                  label: translate("dagRun.triggeringEvent"),
+                  value: <TriggeringEventLinks events={triggeringEvents} />,
                 },
               ]),
           ...(showTeam

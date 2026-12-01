@@ -83,12 +83,14 @@ from airflow.sdk.definitions.deadline import (
     VariableInterval,
 )
 from airflow.sdk.definitions.decorators import task
+from airflow.sdk.definitions.event import EventSubscription, FromRun
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param
 from airflow.sdk.definitions.retry_policy import ExceptionRetryPolicy, RetryAction, RetryRule
 from airflow.sdk.definitions.taskgroup import TaskGroup
 from airflow.sdk.execution_time.context import OutletEventAccessor, OutletEventAccessors
 from airflow.serialization import serialized_objects
+from airflow.serialization.decoders import decode_event_subscription, decode_from_run
 from airflow.serialization.definitions.assets import (
     SerializedAsset,
     SerializedAssetAlias,
@@ -102,7 +104,13 @@ from airflow.serialization.definitions.deadline import (
     SerializedDeadlineAlert,
     SerializedVariableInterval,
 )
-from airflow.serialization.encoders import ensure_serialized_asset, ensure_serialized_deadline_alert
+from airflow.serialization.definitions.event import SerializedEventSubscription, SerializedFromRun
+from airflow.serialization.encoders import (
+    encode_event_subscription,
+    encode_from_run,
+    ensure_serialized_asset,
+    ensure_serialized_deadline_alert,
+)
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import PartitionMapperNotFound
 from airflow.serialization.serialized_objects import (
@@ -289,6 +297,36 @@ def equal_serialized_deadline_alert(
     return a_ser == b_ser
 
 
+def equal_serialized_event_subscription(
+    a: EventSubscription | SerializedEventSubscription,
+    b: EventSubscription | SerializedEventSubscription,
+) -> bool:
+    return decode_event_subscription(encode_event_subscription(a)) == decode_event_subscription(
+        encode_event_subscription(b)
+    )
+
+
+SDK_EVENT_SUBSCRIPTION = EventSubscription(
+    source="github",
+    type="pull_request.labeled",
+    match={"repo": "apache/airflow", "pr_number": FromRun("pr_number")},
+    conf={"sha": "pull_request.head.sha"},
+)
+SERIALIZED_EVENT_SUBSCRIPTION = SerializedEventSubscription(
+    source="github",
+    type="pull_request.labeled",
+    match={"repo": "apache/airflow", "pr_number": SerializedFromRun(key="pr_number")},
+    conf={"sha": "pull_request.head.sha"},
+)
+ENCODED_EVENT_SUBSCRIPTION = {
+    "__type": DAT.EVENT_SUBSCRIPTION,
+    "source": "github",
+    "type": "pull_request.labeled",
+    "match": {"repo": "apache/airflow", "pr_number": {"__type": DAT.FROM_RUN, "key": "pr_number"}},
+    "conf": {"sha": "pull_request.head.sha"},
+}
+
+
 class MockLazySelectSequence(LazySelectSequence):
     _data = ["a", "b", "c"]
 
@@ -463,6 +501,10 @@ class MockLazySelectSequence(LazySelectSequence):
             DAT.DEADLINE_ALERT,
             equal_serialized_deadline_alert,
         ),
+        (SDK_EVENT_SUBSCRIPTION, DAT.EVENT_SUBSCRIPTION, equal_serialized_event_subscription),
+        (SERIALIZED_EVENT_SUBSCRIPTION, DAT.EVENT_SUBSCRIPTION, equals),
+        (FromRun("pr_number"), DAT.FROM_RUN, lambda a, b: b == SerializedFromRun(key=a.key)),
+        (SerializedFromRun(key="pr_number"), DAT.FROM_RUN, equals),
     ],
 )
 def test_serialize_deserialize(input, encoded_type, cmp_func):
@@ -948,6 +990,138 @@ def test_access_control_round_trip_consumer_teams_only():
     assert decoded.access_control["consumer_teams"] == ["team_ml"]
     assert decoded.access_control["producer_teams"] == []
     assert decoded.access_control["allow_global"] is True
+
+
+@pytest.mark.parametrize(
+    "subscription",
+    [
+        pytest.param(SDK_EVENT_SUBSCRIPTION, id="sdk"),
+        pytest.param(SERIALIZED_EVENT_SUBSCRIPTION, id="serialized"),
+    ],
+)
+def test_encode_event_subscription(subscription):
+    assert encode_event_subscription(subscription) == ENCODED_EVENT_SUBSCRIPTION
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        pytest.param(FromRun("pr_number"), id="sdk"),
+        pytest.param(SerializedFromRun(key="pr_number"), id="serialized"),
+    ],
+)
+def test_encode_from_run(value):
+    assert encode_from_run(value) == {"__type": DAT.FROM_RUN, "key": "pr_number"}
+
+
+@pytest.mark.parametrize(
+    ("encoder", "value"),
+    [
+        pytest.param(encode_from_run, "pr_number", id="from-run-string"),
+        pytest.param(encode_from_run, SERIALIZED_EVENT_SUBSCRIPTION, id="from-run-subscription"),
+        pytest.param(
+            encode_event_subscription, SerializedFromRun(key="pr_number"), id="subscription-from-run"
+        ),
+        pytest.param(encode_event_subscription, {"source": "github", "type": "push"}, id="subscription-dict"),
+    ],
+)
+def test_encode_event_types_reject_other_objects(encoder, value):
+    with pytest.raises(ValueError, match="serialization not implemented for"):
+        encoder(value)
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(ENCODED_EVENT_SUBSCRIPTION, id="bare"),
+        pytest.param(
+            {
+                Encoding.TYPE: DAT.EVENT_SUBSCRIPTION,
+                Encoding.VAR: {k: v for k, v in ENCODED_EVENT_SUBSCRIPTION.items() if k != "__type"},
+            },
+            id="wrapped",
+        ),
+    ],
+)
+def test_decode_event_subscription(payload):
+    decoded = decode_event_subscription(payload)
+
+    assert decoded == SERIALIZED_EVENT_SUBSCRIPTION
+    assert decoded.has_from_run() is True
+
+
+def test_decode_event_subscription_defaults_match_and_conf_to_empty():
+    decoded = decode_event_subscription(
+        {"__type": DAT.EVENT_SUBSCRIPTION, "source": "github", "type": "push"}
+    )
+
+    assert decoded == SerializedEventSubscription(source="github", type="push", match={}, conf={})
+    assert decoded.has_from_run() is False
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param({"__type": DAT.FROM_RUN, "key": "pr_number"}, id="bare"),
+        pytest.param({Encoding.TYPE: DAT.FROM_RUN, Encoding.VAR: {"key": "pr_number"}}, id="wrapped"),
+    ],
+)
+def test_decode_from_run(payload):
+    assert decode_from_run(payload) == SerializedFromRun(key="pr_number")
+
+
+@pytest.mark.parametrize(
+    ("decoder", "payload"),
+    [
+        pytest.param(decode_from_run, {"__type": DAT.ASSET, "key": "pr_number"}, id="from-run"),
+        pytest.param(
+            decode_event_subscription,
+            {"__type": DAT.FROM_RUN, "source": "github", "type": "push"},
+            id="subscription",
+        ),
+    ],
+)
+def test_decode_event_types_reject_other_tags(decoder, payload):
+    with pytest.raises(ValueError, match="deserialization not implemented for DAT"):
+        decoder(payload)
+
+
+def test_decode_event_subscription_rejects_unsupported_match_value():
+    payload = {
+        "__type": DAT.EVENT_SUBSCRIPTION,
+        "source": "github",
+        "type": "push",
+        "match": {"pr_number": 42},
+    }
+
+    with pytest.raises(ValueError, match="unsupported event subscription match value 42"):
+        decode_event_subscription(payload)
+
+
+def test_serialized_event_subscription_as_row_match():
+    row_match = SERIALIZED_EVENT_SUBSCRIPTION.as_row_match()
+
+    assert row_match == {"repo": "apache/airflow", "pr_number": {"__type": "from_run", "key": "pr_number"}}
+    assert type(row_match["pr_number"]["__type"]) is str
+    assert SerializedEventSubscription(source="github", type="push").as_row_match() == {}
+
+
+def test_serialized_event_subscription_is_hashable():
+    same = SerializedEventSubscription(
+        source="github",
+        type="pull_request.labeled",
+        match={"pr_number": SerializedFromRun(key="pr_number"), "repo": "apache/airflow"},
+        conf={"sha": "pull_request.head.sha"},
+    )
+    other = SerializedEventSubscription(
+        source="github",
+        type="pull_request.closed",
+        match={"repo": "apache/airflow", "pr_number": SerializedFromRun(key="pr_number")},
+        conf={"sha": "pull_request.head.sha"},
+    )
+
+    assert hash(same) == hash(SERIALIZED_EVENT_SUBSCRIPTION)
+    assert {same, SERIALIZED_EVENT_SUBSCRIPTION, other} == {SERIALIZED_EVENT_SUBSCRIPTION, other}
 
 
 def test_encode_timezone():

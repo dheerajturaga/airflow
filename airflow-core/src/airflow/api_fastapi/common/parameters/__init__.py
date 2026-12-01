@@ -85,6 +85,12 @@ from airflow.api_fastapi.common.parameters.dag_run import (
     QueryLastDagRunStateFilter as QueryLastDagRunStateFilter,
     _transform_dag_run_states as _transform_dag_run_states,
 )
+from airflow.api_fastapi.common.parameters.event import (
+    QueryEventDedupKeyFilter as QueryEventDedupKeyFilter,
+    QueryEventReceivedAtRangeFilter as QueryEventReceivedAtRangeFilter,
+    QueryEventSourceFilter as QueryEventSourceFilter,
+    QueryEventTypeFilter as QueryEventTypeFilter,
+)
 from airflow.api_fastapi.common.parameters.filter import (
     FilterOptionEnum as FilterOptionEnum,
     FilterParam as FilterParam,

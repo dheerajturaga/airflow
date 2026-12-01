@@ -479,6 +479,14 @@ source code so it stays up to date as endpoints are added or changed.
      - ``DAG.TASK_INSTANCE``
      - ``GET``
    * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents``
+     - ``DAG.RUN``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents``
+     - ``Event``
+     - ``GET``
+   * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents``
      - ``Asset``
      - ``GET``
@@ -506,6 +514,14 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dags/{dag_id}/details``
      - ``DAG``
      - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/eventSubscriptions``
+     - ``DAG``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/eventSubscriptions``
+     - ``Event``
+     - ``GET``
    * - ``POST``
      - ``/api/v2/dags/{dag_id}/favorite``
      - ``DAG``
@@ -529,6 +545,18 @@ source code so it stays up to date as endpoints are added or changed.
    * - ``GET``
      - ``/api/v2/eventLogs/{event_log_id}``
      - ``DAG.AUDIT_LOG``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/events``
+     - ``Event``
+     - ``GET``
+   * - ``POST``
+     - ``/api/v2/events``
+     - ``Event``
+     - ``POST``
+   * - ``GET``
+     - ``/api/v2/events/{event_id}``
+     - ``Event``
      - ``GET``
    * - ``GET``
      - ``/api/v2/importErrors``

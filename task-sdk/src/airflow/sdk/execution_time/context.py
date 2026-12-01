@@ -99,6 +99,7 @@ if TYPE_CHECKING:
     from pydantic.types import JsonValue
 
     from airflow.sdk._shared.state import TaskScope
+    from airflow.sdk.api.datamodels._generated import EventDagRunReference
     from airflow.sdk.bases.operator import BaseOperator
     from airflow.sdk.definitions.connection import Connection
     from airflow.sdk.definitions.context import Context
@@ -1705,6 +1706,31 @@ class TriggeringAssetEventsAccessor(
             raise TypeError(f"Key should be either an asset or an asset alias, not {type(key)}")
 
         return self._events[hashable_key]
+
+
+@attrs.define
+class TriggeringEvent:
+    """An event that started the current Dag run, as listed in ``context["triggering_events"]``."""
+
+    id: int
+    source: str
+    type: str
+    keys: dict[str, str]
+    payload: dict[str, Any]
+    occurred_at: datetime | None
+    received_at: datetime
+
+    @classmethod
+    def from_reference(cls, ref: EventDagRunReference) -> TriggeringEvent:
+        return cls(
+            id=ref.id,
+            source=ref.source,
+            type=ref.type,
+            keys=dict(ref.keys),
+            payload=dict(ref.payload),
+            occurred_at=ref.occurred_at,
+            received_at=ref.received_at,
+        )
 
 
 @cache  # Prevent multiple API access.

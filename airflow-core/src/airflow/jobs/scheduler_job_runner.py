@@ -53,7 +53,14 @@ from sqlalchemy import (
     update,
 )
 from sqlalchemy.exc import DBAPIError, OperationalError
-from sqlalchemy.orm import contains_eager, defer, joinedload, load_only, make_transient, selectinload
+from sqlalchemy.orm import (
+    contains_eager,
+    defer,
+    joinedload,
+    load_only,
+    make_transient,
+    selectinload,
+)
 from sqlalchemy.orm.attributes import set_committed_value
 from sqlalchemy.sql import expression
 
@@ -75,7 +82,13 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import DagNotFound, ParamValidationError, TaskNotFound, UnknownExecutorException
+from airflow.exceptions import (
+    AirflowConfigException,
+    DagNotFound,
+    ParamValidationError,
+    TaskNotFound,
+    UnknownExecutorException,
+)
 from airflow.executors import workloads
 from airflow.executors.executor_loader import ExecutorLoader
 from airflow.executors.workloads.types import TaskInstanceUuid
@@ -118,6 +131,12 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, regional_expression
+from airflow.models.event import (
+    Event,
+    EventDagRunQueue,
+    build_event_consumed_by_dag_clause,
+    dag_run_event_association_table,
+)
 from airflow.models.log import resolve_team_name
 from airflow.models.pool import normalize_pool_name_for_stats
 from airflow.models.serialized_dag import SerializedDagModel
@@ -153,7 +172,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 if TYPE_CHECKING:
     from types import FrameType
 
-    from sqlalchemy.engine import CursorResult
+    from sqlalchemy.engine import CursorResult, Row
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
@@ -190,6 +209,15 @@ MAX_PARTITION_DAG_RUNS_PER_LOOP = 500
 
 # Max number of ADRQ rows deleted per statement, to keep the bind parameter count bounded.
 _ADRQ_DELETE_CHUNK_SIZE = 500
+# The same bound for event_dag_run_queue rows.
+_EDRQ_DELETE_CHUNK_SIZE = 500
+
+# The retention sweep runs inside the scheduler loop, where nothing else happens and no heartbeat
+# is sent until it returns. One sweep therefore stops after this many seconds, and while expired
+# events are left the next sweep starts after the shorter delay below instead of a full
+# ``[events] cleanup_interval``. Internal constants: safety bounds, not behaviour to tune.
+EVENT_CLEANUP_TIME_BUDGET = 2.0
+EVENT_CLEANUP_BACKLOG_DELAY = 10.0
 
 # Max number of adopted task instances updated per statement: the same batches as the bulk reset of the
 # others (TaskInstance._reset_orphaned_attempts), each task instance binding one parameter in the IN list.
@@ -252,6 +280,26 @@ def _eager_load_dag_run_for_validation() -> tuple[LoaderOption, LoaderOption]:
         base.selectinload(AssetEvent.asset),
         base.selectinload(AssetEvent.source_aliases),
     )
+
+
+def _load_triggering_events(dag_run: DagRun, *, session: Session) -> None:
+    """
+    Load the events that started ``dag_run``, for a callback request built from it.
+
+    The queries that select task instances on every scheduler loop leave ``triggering_events``
+    unloaded, because an event carries a payload of up to ``[events] max_payload_size``. The
+    datamodel of a callback request takes an unloaded relationship as empty, so the events are
+    read here, where a request is built. ``dag_run`` may be detached.
+    """
+    if dag_run.run_type != DagRunType.EVENT_TRIGGERED or "triggering_events" in inspect(dag_run).dict:
+        return
+    events = session.scalars(
+        select(Event)
+        .join(dag_run_event_association_table, dag_run_event_association_table.c.event_id == Event.id)
+        .where(dag_run_event_association_table.c.dag_run_id == dag_run.id)
+        .order_by(Event.id)
+    ).all()
+    set_committed_value(dag_run, "triggering_events", events)
 
 
 def _ensure_ti_has_dag_version_id(ti: TaskInstance, session: Session, log: Logger) -> bool:
@@ -2398,6 +2446,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Backfill dag_version_id for legacy tasks (Pydantic requires uuid.UUID).
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
+                    _load_triggering_events(ti.dag_run, session=session)
                     request = TaskCallbackRequest(
                         filepath=ti.dag_model.relative_fileloc or "",
                         bundle_name=_bundle_name,
@@ -2434,6 +2483,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Backfill dag_version_id for legacy tasks (Pydantic requires uuid.UUID).
                     if not _ensure_ti_has_dag_version_id(ti, session, cls.logger()):
                         continue
+                    _load_triggering_events(ti.dag_run, session=session)
                     email_request = EmailRequest(
                         filepath=ti.dag_model.relative_fileloc or "",
                         bundle_name=_email_bundle_name,
@@ -2714,6 +2764,20 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             self._remove_unreferenced_triggers,
             non_fatal=True,
         )
+        event_cleanup_interval = conf.getfloat("events", "cleanup_interval")
+        # A delay of 0 would make ``timers.run`` repeat the sweep without ever returning.
+        if event_cleanup_interval > 0 and conf.getint("events", "retention_days") > 0:
+            if conf.getint("events", "cleanup_batch_size") <= 0:
+                raise AirflowConfigException(
+                    "[events] cleanup_batch_size must be greater than 0. To turn the event retention "
+                    "sweep off, set [events] retention_days or [events] cleanup_interval to 0."
+                )
+            timers.enter(
+                event_cleanup_interval,
+                1,
+                self._run_event_retention_sweep,
+                (timers, event_cleanup_interval),
+            )
 
         if any(x.is_local for x in self.executors):
             bundle_cleanup_mgr = BundleUsageTrackingManager()
@@ -3352,13 +3416,18 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         """Find Dag Models needing DagRuns and Create Dag Runs with retries in case of OperationalError."""
         partition_dag_ids: set[str] = self._create_dagruns_for_partitioned_asset_dags(session)
 
-        query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+        query, triggered_date_by_dag, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
         all_dags_needing_dag_runs = set(query.all())
-        asset_triggered_dags = [d for d in all_dags_needing_dag_runs if d.dag_id in triggered_date_by_dag]
+        event_triggered_dags = [d for d in all_dags_needing_dag_runs if d.dag_id in event_triggered_dag_ids]
+        asset_triggered_dags = [
+            d
+            for d in all_dags_needing_dag_runs
+            if d.dag_id in triggered_date_by_dag and d.dag_id not in event_triggered_dag_ids
+        ]
         non_asset_dags = {
             d
-            # filter asset-triggered Dags
-            for d in all_dags_needing_dag_runs.difference(asset_triggered_dags)
+            # filter asset-triggered and event-triggered Dags
+            for d in all_dags_needing_dag_runs.difference(asset_triggered_dags, event_triggered_dags)
             # filter asset partition triggered Dags
             if d.dag_id not in partition_dag_ids
         }
@@ -3368,6 +3437,8 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 dag_models=[d for d in asset_triggered_dags if d.dag_id not in partition_dag_ids],
                 session=session,
             )
+        if event_triggered_dags:
+            self._create_dag_runs_event_triggered(dag_models=event_triggered_dags, session=session)
 
         # commit the session - Release the write lock on DagModel table.
         guard.commit()
@@ -3911,6 +3982,211 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         if values:
             insert_asset_dag_run_queue_rows(values, session=session)
 
+    def _lock_queued_event_records(
+        self, *, dag_id: str, limit: int, session: Session
+    ) -> Sequence[Row[tuple[EventDagRunQueue, bool]]]:
+        """
+        Lock and return the Dag's queued event rows, lowest event id first, skipping rows held elsewhere.
+
+        Each row comes with whether its event already started a run of the Dag. Such rows are
+        locked too, so the cleanup can delete them instead of leaving them to reselect the Dag
+        on every loop. Only ``received_at`` of the events is loaded: payloads can be large and
+        the scheduler never reads them.
+        """
+        return session.execute(
+            with_row_locks(
+                select(
+                    EventDagRunQueue,
+                    build_event_consumed_by_dag_clause(dag_id, EventDagRunQueue.event_id),
+                )
+                .where(EventDagRunQueue.target_dag_id == dag_id)
+                .options(joinedload(EventDagRunQueue.event).load_only(Event.received_at))
+                # The order of the primary key within the Dag, so nothing is sorted. Any other
+                # order makes MySQL lock the Dag's whole backlog instead of the rows returned.
+                .order_by(EventDagRunQueue.event_id)
+                .limit(limit),
+                of=EventDagRunQueue,
+                skip_locked=True,
+                key_share=False,
+                session=session,
+            )
+        ).all()
+
+    def _delete_consumed_event_records(
+        self, *, dag_id: str, event_ids: Collection[int], session: Session
+    ) -> None:
+        """
+        Delete the Dag's locked queue rows whose events have started a run of the Dag.
+
+        Only rows locked by this scheduler are deleted, since a DELETE waits on rows locked
+        elsewhere and can deadlock. Of those, only consumed rows are deleted so events without a
+        run yet stay queued. Consumption is checked with a subquery over the Dag's runs, so the
+        caller must flush newly created runs before calling this.
+
+        :param event_ids: The event ids of the queue rows locked by this scheduler.
+        """
+        deleted = 0
+        for chunk in chunks(list(event_ids), _EDRQ_DELETE_CHUNK_SIZE):
+            stmt = delete(EventDagRunQueue).where(
+                EventDagRunQueue.target_dag_id == dag_id,
+                EventDagRunQueue.event_id.in_(chunk),
+                build_event_consumed_by_dag_clause(dag_id, EventDagRunQueue.event_id),
+            )
+            deleted += cast("CursorResult", session.execute(stmt)).rowcount
+        self.log.info("Deleted %d queued event rows for '%s'", deleted, dag_id)
+
+    def _drop_queued_event_records(self, *, dag_id: str, reason: str, session: Session) -> None:
+        """
+        Drop queued event rows of a Dag that cannot have event-triggered runs.
+
+        At most ``_EDRQ_DELETE_CHUNK_SIZE`` rows are locked and deleted per call. The rows left
+        behind select the Dag again, so a backlog drains over the following loops instead of in
+        one long transaction.
+        """
+        locked_rows = self._lock_queued_event_records(
+            dag_id=dag_id, limit=_EDRQ_DELETE_CHUNK_SIZE, session=session
+        )
+        if not (event_ids := [row.event_id for row, _ in locked_rows]):
+            return
+        session.execute(
+            delete(EventDagRunQueue).where(
+                EventDagRunQueue.target_dag_id == dag_id,
+                EventDagRunQueue.event_id.in_(event_ids),
+            )
+        )
+        self.log.warning(
+            "Dropped queued events of a Dag that cannot have event-triggered runs",
+            dag_id=dag_id,
+            reason=reason,
+            count=len(event_ids),
+        )
+
+    def _create_dag_runs_event_triggered(
+        self,
+        *,
+        dag_models: Collection[DagModel],
+        session: Session,
+    ) -> None:
+        """For Dags that are scheduled by event subscriptions, create one Dag run per queued event."""
+        remaining_runs = DagModel.NUM_DAGS_PER_DAGRUN_QUERY
+        per_dag_limit = max(1, remaining_runs // max(1, len(dag_models)))
+        active_runs_by_dag: dict[str, int] | None = None
+        for dag_model in dag_models:
+            if remaining_runs <= 0:
+                break
+            dag = self._get_current_dag(dag_id=dag_model.dag_id, session=session)
+            if not dag:
+                self.log.error("Dag '%s' not found in serialized_dag table", dag_model.dag_id)
+                continue
+
+            if not dag.timetable.event_triggered:
+                # The events were queued before the Dag dropped its event schedule.
+                self._drop_queued_event_records(
+                    dag_id=dag.dag_id, reason="the Dag is no longer scheduled by events", session=session
+                )
+                continue
+
+            if (
+                dag_model.allowed_run_types is not None
+                and DagRunType.EVENT_TRIGGERED not in dag_model.allowed_run_types
+            ):
+                self._drop_queued_event_records(
+                    dag_id=dag.dag_id,
+                    reason="the Dag's allowed_run_types excludes event_triggered",
+                    session=session,
+                )
+                continue
+
+            if active_runs_by_dag is None:
+                active_runs_by_dag = DagRun.active_runs_of_dags(
+                    dag_ids=(model.dag_id for model in dag_models),
+                    exclude_backfill=True,
+                    session=session,
+                )
+            active_runs = active_runs_by_dag.get(dag.dag_id, 0)
+            run_limit = min(per_dag_limit, remaining_runs, (dag_model.max_active_runs or 0) - active_runs)
+            if run_limit <= 0:
+                continue
+
+            # One more than the limit, to tell whether events remain for the next loop.
+            locked_rows = self._lock_queued_event_records(
+                dag_id=dag.dag_id, limit=run_limit + 1, session=session
+            )
+            # If another scheduler already locked these rows, SKIP LOCKED makes this scheduler skip them.
+            if not locked_rows:
+                self.log.debug(
+                    "Skipping event-triggered DagRun creation for Dag '%s'; no queued events remain.",
+                    dag.dag_id,
+                )
+                continue
+            pending_rows = [row for row, consumed in locked_rows if not consumed]
+            if has_more_events := len(pending_rows) > run_limit:
+                pending_rows = pending_rows[:run_limit]
+            team_name = (
+                self._get_team_names_for_dag_ids([dag.dag_id], session).get(dag.dag_id)
+                if self._multi_team
+                else None
+            )
+            created_runs = 0
+            for row in pending_rows:
+                event = row.event
+                try:
+                    dag_run = dag.create_dagrun(
+                        run_id=DagRun.generate_run_id(
+                            run_type=DagRunType.EVENT_TRIGGERED,
+                            logical_date=None,
+                            run_after=event.received_at,
+                        ),
+                        logical_date=None,
+                        data_interval=None,
+                        run_after=event.received_at,
+                        conf=row.conf,
+                        run_type=DagRunType.EVENT_TRIGGERED,
+                        triggered_by=DagRunTriggeredByType.EVENT,
+                        state=DagRunState.QUEUED,
+                        creating_job_id=self.job.id,
+                        session=session,
+                    )
+                except ParamValidationError as error:
+                    # A row left queued would fail again on every loop until the Dag's params
+                    # change, and enough of them would hold back the Dag's later events. So the
+                    # event is dropped, and this is the only report of it.
+                    session.execute(
+                        delete(EventDagRunQueue).where(
+                            EventDagRunQueue.target_dag_id == dag.dag_id,
+                            EventDagRunQueue.event_id == event.id,
+                        )
+                    )
+                    self.log.error(
+                        "Event did not start a Dag run: its run conf failed the Dag's params validation",
+                        dag_id=dag.dag_id,
+                        event_id=event.id,
+                        error=str(error),
+                    )
+                    continue
+                remaining_runs -= 1
+                created_runs += 1
+                stats.incr("event.triggered_dagruns", tags=prune_dict({"team_name": team_name}))
+                dag_run.triggering_events.append(event)
+                self.log.info(
+                    "Created event-triggered DagRun for '%s': run_id=%s, event_id=%s",
+                    dag.dag_id,
+                    dag_run.run_id,
+                    event.id,
+                )
+            session.flush()  # Make the triggering events visible to the queue cleanup.
+            self._delete_consumed_event_records(
+                dag_id=dag.dag_id, event_ids=[row.event_id for row, _ in locked_rows], session=session
+            )
+            if created_runs:
+                self._set_exceeds_max_active_runs(
+                    dag_model=dag_model,
+                    active_non_backfill_runs=active_runs + created_runs,
+                    session=session,
+                )
+            if has_more_events:
+                self.log.debug("Dag '%s' has more queued events than its run budget", dag.dag_id)
+
     def _lock_backfills(self, dag_runs: Collection[DagRun], session: Session) -> dict[int, Backfill]:
         """
         Lock Backfill rows to prevent race conditions when multiple schedulers run concurrently.
@@ -4111,13 +4387,14 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
             callback_to_execute: DagCallbackRequest | None = None
             if dag.has_on_failure_callback:
-                # Only load the asset events when a callback will actually be produced.
+                # Only load the run's events when a callback will actually be produced.
                 dag_run_reloaded = session.scalar(
                     select(DagRun)
                     .where(DagRun.id == dag_run.id)
                     .options(
                         selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
                         selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+                        selectinload(DagRun.triggering_events),
                     )
                 )
                 if dag_run_reloaded is None:
@@ -4330,6 +4607,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     # Note: we cannot use `continue` here because this method is not
                     # inside a loop.  If backfilling fails we simply skip the callback.
                     if _ensure_ti_has_dag_version_id(ti, session, self.log):
+                        _load_triggering_events(ti.dag_run, session=session)
                         request = TaskCallbackRequest(
                             filepath=ti.dag_model.relative_fileloc or "",
                             bundle_name=_stuck_bundle_name,
@@ -4959,6 +5237,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 else:
                     callback_map_index = coordinates.public_map_index(ti)
             if callback_map_index is not None:
+                _load_triggering_events(ti.dag_run, session=session)
                 context_from_server = TIRunContext(
                     dag_run=DRDataModel.model_validate(ti.dag_run, from_attributes=True),
                     max_tries=ti.max_tries,
@@ -5404,6 +5683,64 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                     executor.fail_connection_test(key)
 
         session.flush()
+
+    def _run_event_retention_sweep(self, timers: EventScheduler, interval: float) -> None:
+        """Run one retention sweep and schedule the next, sooner while expired events are left."""
+        backlog_left = False
+        try:
+            backlog_left = self._cleanup_expired_events()
+        except Exception:
+            self.log.exception("Failed to delete expired events; will retry on the next sweep")
+        delay = min(interval, EVENT_CLEANUP_BACKLOG_DELAY) if backlog_left else interval
+        timers.enter(delay, 1, self._run_event_retention_sweep, (timers, interval))
+
+    def _cleanup_expired_events(self) -> bool:
+        """
+        Delete events received more than ``[events] retention_days`` ago, one committed batch at a time.
+
+        Queue and run-association rows of a deleted event go with it through their foreign keys.
+        The sweep opens its own session rather than taking one, because it commits every batch.
+
+        A sweep stops after ``EVENT_CLEANUP_TIME_BUDGET`` seconds, and candidates locked by another
+        scheduler's sweep are skipped, so schedulers neither stall on a backlog nor wait on each other.
+
+        The sweep locks an event before its queue row, and run creation locks the queue row before
+        it references the event. When both hit the same event the database aborts one of them as
+        a deadlock; the sweep is then run again by its timer and run creation by its retry.
+
+        :return: Whether expired events may be left for the next sweep.
+        """
+        retention_days = conf.getint("events", "retention_days")
+        if retention_days <= 0:
+            return False
+        batch_size = conf.getint("events", "cleanup_batch_size")
+        cutoff = timezone.utcnow() - timedelta(days=retention_days)
+        deadline = time.monotonic() + EVENT_CLEANUP_TIME_BUDGET
+        with create_session() as session:
+            while True:
+                expired_ids = session.scalars(
+                    with_row_locks(
+                        select(Event.id).where(Event.received_at < cutoff).limit(batch_size),
+                        of=Event,
+                        skip_locked=True,
+                        key_share=False,
+                        session=session,
+                    )
+                ).all()
+                if not expired_ids:
+                    return False
+                deleted = cast(
+                    "CursorResult", session.execute(delete(Event).where(Event.id.in_(expired_ids)))
+                ).rowcount
+                # Each batch is its own transaction, so a large backlog never holds row locks for
+                # the whole sweep.
+                session.commit()
+                stats.incr("event.expired", count=deleted)
+                self.log.info("Deleted %d expired events", deleted)
+                if len(expired_ids) < batch_size:
+                    return False
+                if time.monotonic() >= deadline:
+                    return True
 
     def _executor_to_workloads(
         self,

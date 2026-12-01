@@ -254,6 +254,10 @@ config_list: list[_TableConfig] = [
             )
         ],
     ),
+    # event has no dag_id: which Dags an event reaches is only known through event_subscription rows.
+    # Its event_dag_run_queue and dag_run_event rows cascade from it. The scheduler sweeps this table
+    # by ``[events] retention_days`` on its own; this entry is the on-demand ``airflow db clean`` path.
+    _TableConfig(table_name="event", recency_column_name="received_at"),
     _TableConfig(table_name="import_error", recency_column_name="timestamp"),
     _TableConfig(table_name="log", recency_column_name="dttm", dag_id_column_name="dag_id"),
     _TableConfig(

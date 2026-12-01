@@ -41,6 +41,7 @@ from airflow.configuration import conf
 from airflow.dag_processing.collection import (
     AssetModelOperation,
     DagModelOperation,
+    EventSubscriptionOperation,
     _get_latest_runs_stmt,
     _get_latest_runs_stmt_partitioned,
     _update_dag_tags,
@@ -64,6 +65,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagcode import DagCode
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.event import EventSubscriptionModel
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.partition_mappers.base import RollupMapper
@@ -81,12 +83,15 @@ from airflow.sdk import (
     AssetAll,
     AssetAndTimeSchedule,
     AssetWatcher,
+    EventSubscription,
+    FromRun,
 )
 from airflow.sdk.definitions.deadline import AsyncCallback, BaseDeadlineReference, DeadlineAlert
 from airflow.sdk.definitions.timetables.assets import AssetOrTimeSchedule, PartitionedAssetTimetable
 from airflow.sdk.importers import DagSourceCode
 from airflow.serialization.decoders import decode_timetable
 from airflow.serialization.definitions.assets import SerializedAsset
+from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import encode_trigger, ensure_serialized_asset
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
 from airflow.timetables.simple import PartitionedAtRuntime
@@ -94,11 +99,13 @@ from airflow.timetables.trigger import CronTriggerTimetable
 from airflow.triggers.base import BaseEventTrigger
 from airflow.utils.types import DagRunType
 
+from tests_common.test_utils.asserts import assert_queries_count
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_dag_bundles,
     clear_db_dags,
+    clear_db_events,
     clear_db_import_errors,
     clear_db_serialized_dags,
     clear_db_teams,
@@ -201,6 +208,7 @@ class TestAssetModelOperation:
     def clean_db():
         clear_db_dags()
         clear_db_assets()
+        clear_db_events()
         clear_db_triggers()
 
     @pytest.fixture(autouse=True)
@@ -799,6 +807,225 @@ class TestAssetModelOperationSyncAssetActive:
         asset_op.activate_assets_if_possible(orm_assets.values(), session=session)
         session.flush()
         assert orm_assets["myasset", "file://myasset/"].active is None, "should not activate due to conflict"
+
+
+@pytest.mark.db_test
+class TestEventSubscriptionOperation:
+    @staticmethod
+    def clean_db():
+        clear_db_events()
+        clear_db_dags()
+
+    @pytest.fixture(autouse=True)
+    def per_test(self, testing_dag_bundle) -> Generator:
+        self.clean_db()
+        yield
+        self.clean_db()
+
+    @staticmethod
+    def parse(*dags: DAG) -> None:
+        """Write the Dags in a committed session of their own, as each Dag processor batch does."""
+        SerializedDAG.bulk_write_to_db("testing", None, list(dags))
+
+    @staticmethod
+    def get_rows(session, dag_id: str) -> list[EventSubscriptionModel]:
+        return session.scalars(
+            select(EventSubscriptionModel)
+            .where(EventSubscriptionModel.dag_id == dag_id)
+            .order_by(EventSubscriptionModel.source)
+        ).all()
+
+    def test_schedule_subscriptions_are_written(self, session):
+        labeled = EventSubscription(
+            source="github",
+            type="pull_request.labeled",
+            match={"repo": "apache/airflow", "label": "preview"},
+            conf={"pr_number": "pull_request.number"},
+        )
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, finished]))
+
+        rows = self.get_rows(session, "deploy_preview")
+        assert [
+            (row.dag_id, row.task_id, row.kind, row.source, row.type, row.match, row.conf) for row in rows
+        ] == [
+            ("deploy_preview", None, "schedule", "dbt_cloud", "job.finished", {}, {}),
+            (
+                "deploy_preview",
+                None,
+                "schedule",
+                "github",
+                "pull_request.labeled",
+                {"repo": "apache/airflow", "label": "preview"},
+                {"pr_number": "pull_request.number"},
+            ),
+        ]
+        assert all(row.created_at is not None for row in rows)
+
+    def test_longest_source_and_type_the_sdk_accepts_fit_their_columns(self, session):
+        """The length the SDK allows must not exceed what the backends can store."""
+        longest = EventSubscription(source="s" * 250, type="t" * 250)
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=longest))
+
+        assert [(row.source, row.type) for row in self.get_rows(session, "deploy_preview")] == [
+            ("s" * 250, "t" * 250)
+        ]
+
+    def test_reparse_keeps_unchanged_rows_and_replaces_changed_ones(self, session):
+        labeled = EventSubscription(source="github", type="pull_request.labeled", match={"label": "preview"})
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, finished]))
+        first_ids = {row.source: row.id for row in self.get_rows(session, "deploy_preview")}
+        assert first_ids.keys() == {"dbt_cloud", "github"}
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, finished]))
+        assert {row.source: row.id for row in self.get_rows(session, "deploy_preview")} == first_ids
+
+        relabeled = EventSubscription(
+            source="github", type="pull_request.labeled", match={"label": "staging"}
+        )
+        self.parse(DAG(dag_id="deploy_preview", schedule=[relabeled, finished]))
+        rows = {row.source: row for row in self.get_rows(session, "deploy_preview")}
+        assert rows.keys() == {"dbt_cloud", "github"}
+        assert rows["dbt_cloud"].id == first_ids["dbt_cloud"]
+        assert rows["github"].id != first_ids["github"]
+        assert rows["github"].match == {"label": "staging"}
+
+    def test_reparse_keeps_a_row_whose_match_and_conf_keys_come_in_another_order(self, session):
+        """MySQL returns the keys of a JSON object in its own order, which must not look like a change."""
+        self.parse(
+            DAG(
+                dag_id="deploy_preview",
+                schedule=EventSubscription(
+                    source="github",
+                    type="pull_request.labeled",
+                    match={"repo": "apache/airflow", "label": "preview"},
+                    conf={"pr_number": "pull_request.number", "sha": "pull_request.head.sha"},
+                ),
+            )
+        )
+        (first,) = self.get_rows(session, "deploy_preview")
+
+        self.parse(
+            DAG(
+                dag_id="deploy_preview",
+                schedule=EventSubscription(
+                    source="github",
+                    type="pull_request.labeled",
+                    match={"label": "preview", "repo": "apache/airflow"},
+                    conf={"sha": "pull_request.head.sha", "pr_number": "pull_request.number"},
+                ),
+            )
+        )
+
+        assert [row.id for row in self.get_rows(session, "deploy_preview")] == [first.id]
+
+    def test_duplicate_subscriptions_collapse_into_one_row(self, session):
+        labeled = EventSubscription(source="github", type="pull_request.labeled")
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, labeled]))
+
+        assert len(self.get_rows(session, "deploy_preview")) == 1
+
+    def test_rows_stored_twice_are_reduced_to_one(self, session):
+        labeled = EventSubscription(source="github", type="pull_request.labeled", match={"label": "preview"})
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, finished]))
+        # What two Dag processors leave behind when both parse the new subscriptions at once.
+        for row in self.get_rows(session, "deploy_preview"):
+            session.add(
+                EventSubscriptionModel(
+                    dag_id=row.dag_id,
+                    task_id=row.task_id,
+                    kind=row.kind,
+                    source=row.source,
+                    type=row.type,
+                    match=row.match,
+                    conf=row.conf,
+                )
+            )
+        session.commit()
+        assert len(self.get_rows(session, "deploy_preview")) == 4
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=labeled))
+
+        assert [row.source for row in self.get_rows(session, "deploy_preview")] == ["github"]
+
+    def test_dropped_subscriptions_are_removed(self, session):
+        labeled = EventSubscription(source="github", type="pull_request.labeled")
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+        self.parse(DAG(dag_id="deploy_preview", schedule=[labeled, finished]))
+        (finished_id,) = [
+            row.id for row in self.get_rows(session, "deploy_preview") if row.source == "dbt_cloud"
+        ]
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=finished))
+        assert [row.id for row in self.get_rows(session, "deploy_preview")] == [finished_id]
+
+        self.parse(DAG(dag_id="deploy_preview", schedule=None))
+        assert self.get_rows(session, "deploy_preview") == []
+
+    def test_from_run_is_stored_as_the_tagged_value(self, session):
+        # Only the Dag bag rejects FromRun in a schedule. The processor stores the tagged form for
+        # the scheduler to resolve and never evaluates it; wait and cancel rows rely on the same path.
+        checks = EventSubscription(
+            source="github",
+            type="check_suite.completed",
+            match={"repo": "apache/airflow", "pr_number": FromRun("pr_number")},
+        )
+
+        self.parse(DAG(dag_id="wait_for_checks", schedule=checks))
+
+        (row,) = self.get_rows(session, "wait_for_checks")
+        assert row.match == {
+            "repo": "apache/airflow",
+            "pr_number": {"__type": "from_run", "key": "pr_number"},
+        }
+
+    def test_dags_without_subscriptions_take_the_empty_fast_path(self, session):
+        dags = {
+            dag.dag_id: LazyDeserializedDAG.from_dag(dag)
+            for dag in (DAG(dag_id="plain", schedule=None), DAG(dag_id="assets", schedule=[Asset("a")]))
+        }
+        dag_op = DagModelOperation(dags, "testing", None)
+        dag_op.add_dags(session=session)
+        session.flush()
+        orm_dags = dag_op.find_orm_dags(session=session)
+
+        op = EventSubscriptionOperation.collect(dags)
+        assert op.subscriptions == {"plain": [], "assets": []}
+        with assert_queries_count(0):
+            op.sync(orm_dags, session=session)
+            session.flush()
+
+    def test_sync_inserts_new_rows_in_one_statement_and_leaves_unchanged_rows_alone(self, session):
+        dag = DAG(
+            dag_id="deploy_preview",
+            schedule=[
+                EventSubscription(source="github", type="pull_request.labeled"),
+                EventSubscription(source="dbt_cloud", type="job.finished"),
+            ],
+        )
+        dags = {dag.dag_id: LazyDeserializedDAG.from_dag(dag)}
+        dag_op = DagModelOperation(dags, "testing", None)
+        dag_op.add_dags(session=session)
+        session.flush()
+        orm_dags = dag_op.find_orm_dags(session=session)
+        op = EventSubscriptionOperation.collect(dags)
+
+        with assert_queries_count(1):
+            op.sync(orm_dags, session=session)
+            session.flush()
+        assert len(self.get_rows(session, "deploy_preview")) == 2
+
+        session.expire_all()  # The next parse loads the rows afresh, as a new session would.
+        orm_dags = dag_op.find_orm_dags(session=session)
+        with assert_queries_count(0):
+            op.sync(orm_dags, session=session)
+            session.flush()
+        assert len(self.get_rows(session, "deploy_preview")) == 2
 
 
 @pytest.mark.need_serialized_dag

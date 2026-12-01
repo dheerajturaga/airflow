@@ -3022,6 +3022,61 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents:
+    get:
+      tags:
+      - DagRun
+      summary: Get Triggering Events
+      description: If the Dag run is event-triggered, return the events that started
+        it.
+      operationId: get_triggering_events
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: dag_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Id
+      - name: dag_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Run Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventCollectionResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
   /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear:
     post:
       tags:
@@ -5272,6 +5327,347 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPExceptionResponse'
           description: Bad Request
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/events:
+    get:
+      tags:
+      - Event
+      summary: Get Events
+      description: 'Get events, without their payload.
+
+
+        The payload of an event can be as large as `[events] max_payload_size` allows,
+        so it is returned
+
+        for one event at a time, by `GET /events/{event_id}`.'
+      operationId: get_events
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: order_by
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+          description: 'Attributes to order by, multi criteria sort is supported.
+            Prefix with `-` for descending order. Supported attributes: `id, source,
+            type, received_at, occurred_at, dedup_key`'
+          default:
+          - -received_at
+          title: Order By
+        description: 'Attributes to order by, multi criteria sort is supported. Prefix
+          with `-` for descending order. Supported attributes: `id, source, type,
+          received_at, occurred_at, dedup_key`'
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          description: Return only the events of this source.
+          title: Source
+        description: Return only the events of this source.
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          description: Return only the events of this type.
+          title: Type
+        description: Return only the events of this type.
+      - name: dedup_key
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          description: Return only the events with this dedup key; with `source`,
+            that names one delivery.
+          title: Dedup Key
+        description: Return only the events with this dedup key; with `source`, that
+          names one delivery.
+      - name: received_at_gte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Received At Gte
+      - name: received_at_gt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Received At Gt
+      - name: received_at_lte
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Received At Lte
+      - name: received_at_lt
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Received At Lt
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSummaryCollectionResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+    post:
+      tags:
+      - Event
+      summary: Create Event
+      description: 'Store an event and queue a run for every Dag whose schedule subscribes
+        to it.
+
+
+        A delivery that is already stored (same `source` and `dedup_key`) is returned
+        with status 200 instead
+
+        of being stored again. The compact JSON encoding of `payload` is bounded by
+
+        `[events] max_payload_size` bytes and that of `keys` by 16384 bytes (413),
+        and the events of one
+
+        `source` by the rate limit `[events] max_events_per_minute_per_source` (429
+        with a `Retry-After`
+
+        header). `payload` and `keys` must be JSON that every database stores unchanged
+        (422): no NaN,
+
+        Infinity, lone surrogates or NUL characters, at most 100 levels of objects
+        and arrays, integers within
+
+        64 bits and object names of at most 65535 bytes. `occurred_at` must lie between
+        1970-01-01T00:00:01Z
+
+        and 2038-01-19T03:14:07Z (422).'
+      operationId: create_event
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateEventBody'
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '413':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Request Entity Too Large
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unprocessable Entity
+        '429':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Too Many Requests
+        '200':
+          description: An event with this `source` and `dedup_key` was already stored;
+            it is returned unchanged.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventResponse'
+  /api/v2/events/{event_id}:
+    get:
+      tags:
+      - Event
+      summary: Get Event
+      description: Get an event.
+      operationId: get_event
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: event_id
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Event Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/dags/{dag_id}/eventSubscriptions:
+    get:
+      tags:
+      - Event
+      summary: Get Dag Event Subscriptions
+      description: Get the event subscriptions of a Dag, as the Dag processor last
+        stored them.
+      operationId: get_dag_event_subscriptions
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: dag_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventSubscriptionCollectionResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
         '422':
           description: Validation Error
           content:
@@ -15000,6 +15396,69 @@ components:
       - asset_id
       title: CreateAssetEventsBody
       description: Create asset events request.
+    CreateEventBody:
+      properties:
+        source:
+          type: string
+          maxLength: 250
+          minLength: 1
+          pattern: ^[\x21-\x7E]{1,250}$
+          title: Source
+          description: The system the event came from, such as `github` or `dbt_cloud`.
+            Printable ASCII characters without spaces.
+        type:
+          type: string
+          maxLength: 250
+          minLength: 1
+          pattern: ^[\x21-\x7E]{1,250}$
+          title: Type
+          description: What happened, in the source's own vocabulary, such as `pull_request.labeled`.
+            Printable ASCII characters without spaces.
+        dedup_key:
+          anyOf:
+          - type: string
+            maxLength: 250
+            minLength: 1
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          title: Dedup Key
+          description: 'The producer''s delivery id, in printable ASCII characters
+            without spaces. Together with `source` it identifies the delivery: sending
+            it again returns the stored event instead of storing another one. Omit
+            it to have one generated, so the event is always stored.'
+        keys:
+          additionalProperties:
+            type: string
+          type: object
+          title: Keys
+          description: 'Correlation keys that event subscriptions are matched on,
+            such as `{"repo": "apache/airflow", "pr_number": "42"}`. Values must be
+            strings. Their compact JSON encoding is bounded by 16384 bytes.'
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+          description: Opaque JSON handed to the Dags the event triggers; Airflow
+            never interprets it. Its compact JSON encoding (UTF-8, no whitespace between
+            tokens) is bounded by `[events] max_payload_size` bytes.
+        occurred_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Occurred At
+          description: When the source says it happened, from 1970-01-01T00:00:01Z
+            to 2038-01-19T03:14:07Z, the range every supported database stores. `received_at`
+            is set by Airflow when the event is stored.
+      additionalProperties: false
+      type: object
+      required:
+      - source
+      - type
+      title: CreateEventBody
+      description: 'Create event request: the producer''s record of something that
+        happened outside Airflow.'
     DAGCollectionResponse:
       properties:
         dags:
@@ -16352,6 +16811,50 @@ components:
       - triggering
       title: DagRunAssetReference
       description: DagRun serializer for asset responses.
+    DagRunEventReference:
+      properties:
+        dag_id:
+          type: string
+          title: Dag Id
+        run_id:
+          type: string
+          title: Run Id
+        state:
+          type: string
+          title: State
+        start_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Start Date
+        end_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: End Date
+        run_after:
+          type: string
+          format: date-time
+          title: Run After
+        logical_date:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Logical Date
+      type: object
+      required:
+      - dag_id
+      - run_id
+      - state
+      - start_date
+      - end_date
+      - run_after
+      - logical_date
+      title: DagRunEventReference
+      description: Dag run serializer for event responses.
     DagRunMutableStates:
       type: string
       enum:
@@ -16386,6 +16889,7 @@ components:
       - test
       - timetable
       - asset
+      - event
       - backfill
       title: DagRunTriggeredByType
       description: Class with TriggeredBy types for DagRun.
@@ -16398,6 +16902,7 @@ components:
       - operator_triggered
       - asset_triggered
       - asset_materialization
+      - event_triggered
       title: DagRunType
       description: Class with DagRun types.
     DagScheduleAssetReference:
@@ -16791,6 +17296,22 @@ components:
       - partition_date
       title: DryRunBackfillResponse
       description: Backfill serializer for responses in dry-run mode.
+    EventCollectionResponse:
+      properties:
+        events:
+          items:
+            $ref: '#/components/schemas/EventResponse'
+          type: array
+          title: Events
+        total_entries:
+          type: integer
+          title: Total Entries
+      type: object
+      required:
+      - events
+      - total_entries
+      title: EventCollectionResponse
+      description: Event collection response.
     EventLogCollectionResponse:
       properties:
         event_logs:
@@ -16927,6 +17448,204 @@ components:
       - extra
       title: EventLogResponse
       description: Event Log Response.
+    EventResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+        source:
+          type: string
+          title: Source
+        type:
+          type: string
+          title: Type
+        dedup_key:
+          type: string
+          title: Dedup Key
+        keys:
+          additionalProperties:
+            type: string
+          type: object
+          title: Keys
+        occurred_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Occurred At
+        received_at:
+          type: string
+          format: date-time
+          title: Received At
+        triggered_dagruns:
+          items:
+            $ref: '#/components/schemas/DagRunEventReference'
+          type: array
+          title: Triggered Dagruns
+          description: The Dag runs this event started.
+        payload:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Payload
+      type: object
+      required:
+      - id
+      - source
+      - type
+      - dedup_key
+      - keys
+      - occurred_at
+      - received_at
+      - triggered_dagruns
+      - payload
+      title: EventResponse
+      description: Event serializer for responses.
+    EventSubscriptionCollectionResponse:
+      properties:
+        event_subscriptions:
+          items:
+            $ref: '#/components/schemas/EventSubscriptionResponse'
+          type: array
+          title: Event Subscriptions
+        total_entries:
+          type: integer
+          title: Total Entries
+      type: object
+      required:
+      - event_subscriptions
+      - total_entries
+      title: EventSubscriptionCollectionResponse
+      description: Event subscription collection response.
+    EventSubscriptionKind:
+      type: string
+      enum:
+      - schedule
+      - wait
+      - cancel
+      title: EventSubscriptionKind
+      description: What a Dag does with the events a subscription matches.
+    EventSubscriptionResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+        dag_id:
+          type: string
+          title: Dag Id
+        task_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Task Id
+          description: 'Reserved for task-level subscriptions. Always `null` in this
+            release: every subscription is a Dag-level one of the kind `schedule`.'
+        kind:
+          $ref: '#/components/schemas/EventSubscriptionKind'
+        source:
+          type: string
+          title: Source
+        type:
+          type: string
+          title: Type
+        match:
+          additionalProperties:
+            $ref: '#/components/schemas/JsonValue'
+          type: object
+          title: Match
+          description: 'Correlation key name to the value an event must carry. A value
+            of the form `{"__type": "from_run", "key": "..."}`, which stands for a
+            value of the conf of a run, is reserved for the kinds `wait` and `cancel`
+            and does not occur in this release.'
+        conf:
+          additionalProperties:
+            type: string
+          type: object
+          title: Conf
+          description: Run conf name to the dotted path in the event payload it is
+            read from.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+      type: object
+      required:
+      - id
+      - dag_id
+      - task_id
+      - kind
+      - source
+      - type
+      - match
+      - conf
+      - created_at
+      title: EventSubscriptionResponse
+      description: Event subscription serializer for responses.
+    EventSummaryCollectionResponse:
+      properties:
+        events:
+          items:
+            $ref: '#/components/schemas/EventSummaryResponse'
+          type: array
+          title: Events
+        total_entries:
+          type: integer
+          title: Total Entries
+      type: object
+      required:
+      - events
+      - total_entries
+      title: EventSummaryCollectionResponse
+      description: Event collection response of the events list, whose events come
+        without their payload.
+    EventSummaryResponse:
+      properties:
+        id:
+          type: integer
+          title: Id
+        source:
+          type: string
+          title: Source
+        type:
+          type: string
+          title: Type
+        dedup_key:
+          type: string
+          title: Dedup Key
+        keys:
+          additionalProperties:
+            type: string
+          type: object
+          title: Keys
+        occurred_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Occurred At
+        received_at:
+          type: string
+          format: date-time
+          title: Received At
+        triggered_dagruns:
+          items:
+            $ref: '#/components/schemas/DagRunEventReference'
+          type: array
+          title: Triggered Dagruns
+          description: The Dag runs this event started.
+      type: object
+      required:
+      - id
+      - source
+      - type
+      - dedup_key
+      - keys
+      - occurred_at
+      - received_at
+      - triggered_dagruns
+      title: EventSummaryResponse
+      description: 'Event serializer for the responses that list the stored events:
+        an event without its payload.'
     ExecutorInfoResponse:
       properties:
         status:

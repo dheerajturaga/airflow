@@ -121,6 +121,7 @@ const (
 	DagRunTypeOperatorTriggered    DagRunType = "operator_triggered"
 	DagRunTypeAssetTriggered       DagRunType = "asset_triggered"
 	DagRunTypeAssetMaterialization DagRunType = "asset_materialization"
+	DagRunTypeEventTriggered       DagRunType = "event_triggered"
 )
 
 // triggerRules, weightRules and dagRunStates list the valid values of TriggerRule, WeightRule and

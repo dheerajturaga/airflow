@@ -76,6 +76,7 @@ if TYPE_CHECKING:
         AssetAliasDetails,
         ConfigurationDetails,
         DagAccessEntity,
+        EventDetails,
     )
     from airflow.cli.cli_config import CLICommand
 
@@ -338,6 +339,26 @@ class BaseAuthManager(Generic[T], LoggingMixin, metaclass=ABCMeta):
         :param user: the user to perform the action on
         :param details: optional details about the asset alias
         """
+
+    def is_authorized_event(
+        self,
+        *,
+        method: ResourceMethod,
+        user: T,
+        details: EventDetails | None = None,
+    ) -> bool:
+        """
+        Return whether the user is authorized to perform a given action on an event.
+
+        Events are what ``POST /api/v2/events`` stores and what event-triggered Dags run on. The method
+        is not abstract so that auth managers released before events existed still load, and it denies
+        every request by default: an auth manager must override it to grant access to events.
+
+        :param method: the method to perform
+        :param user: the user performing the action
+        :param details: optional details about the event
+        """
+        return False
 
     @abstractmethod
     def is_authorized_pool(

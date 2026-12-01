@@ -51,6 +51,7 @@ from airflowctl.api.operations import (
     ConnectionsOperations,
     DagRunOperations,
     DagsOperations,
+    EventsOperations,
     JobsOperations,
     LoginOperations,
     PluginsOperations,
@@ -539,6 +540,12 @@ class Client(httpx.Client):
     def dag_runs(self):
         """Operations related to Dag runs."""
         return DagRunOperations(self)
+
+    @lru_cache()  # type: ignore[prop-decorator]
+    @property
+    def events(self):
+        """Operations related to events."""
+        return EventsOperations(self)
 
     @lru_cache()  # type: ignore[prop-decorator]
     @property

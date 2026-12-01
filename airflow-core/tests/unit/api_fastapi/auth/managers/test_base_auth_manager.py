@@ -32,6 +32,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     AssetDetails,
     ConnectionDetails,
     DagDetails,
+    EventDetails,
     PoolDetails,
     TeamDetails,
     VariableDetails,
@@ -288,6 +289,13 @@ class TestBaseAuthManager:
             NotImplementedError, match="The auth manager you are using is not compatible with multi-team"
         ):
             auth_manager.is_authorized_team(method="GET", user=BaseAuthManagerUserTest(name="test"))
+
+    @pytest.mark.parametrize("method", ["GET", "POST", "PUT", "DELETE"])
+    def test_is_authorized_event_denies_by_default(self, auth_manager, method):
+        """An auth manager that predates events must not grant access to them by accident."""
+        user = BaseAuthManagerUserTest(name="test")
+        assert auth_manager.is_authorized_event(method=method, user=user) is False
+        assert auth_manager.is_authorized_event(method=method, user=user, details=EventDetails()) is False
 
     @patch.object(EmptyAuthManager, "filter_authorized_menu_items")
     def test_get_authorized_menu_items(self, mock_filter_authorized_menu_items, auth_manager):

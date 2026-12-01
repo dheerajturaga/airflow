@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         SerializedAssetRef,
         SerializedAssetUniqueKey,
     )
+    from airflow.serialization.definitions.event import SerializedEventSubscription
     from airflow.utils.types import DagRunType
 
 
@@ -265,6 +266,20 @@ class Timetable(Protocol):
     This is *True* for timetables whose time-based runs are only created once
     their asset condition is satisfied. Manual and backfill runs are unaffected.
     A timetable that enables this must define a non-null ``asset_condition``.
+    """
+
+    event_triggered: bool = False
+    """Whether this timetable creates runs triggered by events.
+
+    This is *True* for timetables that create one Dag run per event matching
+    one of their ``event_subscriptions``, independently of a time schedule.
+    """
+
+    event_subscriptions: Sequence[SerializedEventSubscription] = ()
+    """The event subscriptions that trigger a Dag using this timetable.
+
+    The Dag processor writes one ``event_subscription`` row per entry; this is
+    empty for every timetable that is not ``event_triggered``.
     """
 
     partitioned_at_runtime: bool = False

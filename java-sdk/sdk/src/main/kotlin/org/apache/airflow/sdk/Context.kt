@@ -64,6 +64,7 @@ private fun CommDagRunType?.toDagRunType(): DagRunType? =
     CommDagRunType.OPERATOR_TRIGGERED -> DagRunType.OPERATOR_TRIGGERED
     CommDagRunType.ASSET_TRIGGERED -> DagRunType.ASSET_TRIGGERED
     CommDagRunType.ASSET_MATERIALIZATION -> DagRunType.ASSET_MATERIALIZATION
+    CommDagRunType.EVENT_TRIGGERED -> DagRunType.EVENT_TRIGGERED
   }
 
 enum class DagRunType {
@@ -73,6 +74,7 @@ enum class DagRunType {
   OPERATOR_TRIGGERED,
   ASSET_TRIGGERED,
   ASSET_MATERIALIZATION,
+  EVENT_TRIGGERED,
 }
 
 /**

@@ -193,6 +193,13 @@ These visual references show the full command syntax, options, and parameters fo
   :width: 60%
   :alt: airflowctl Dag Run Command
 
+**Events**
+''''''''''
+.. image:: ../images/output_events.svg
+  :target: https://raw.githubusercontent.com/apache/airflow/main/airflow-ctl/docs/images/output_events.svg
+  :width: 60%
+  :alt: airflowctl Events Command
+
 **Jobs**
 ''''''''
 .. image:: ../images/output_jobs.svg

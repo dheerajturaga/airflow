@@ -51,6 +51,7 @@ POSSIBLE_TEST_FOLDERS = [
     "dags_with_system_exit",
     "datasets",
     "decorators",
+    "events",
     "executors",
     "hooks",
     "io",

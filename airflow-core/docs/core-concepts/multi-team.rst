@@ -1233,6 +1233,25 @@ Global Uniqueness of Identifiers
 
 **Dag IDs, Variable keys, and Connection IDs must be unique across the entire Airflow deployment**, regardless of which team owns them. This is similar to how S3 bucket names are globally unique across all AWS accounts. You should establish naming conventions within your organization to avoid naming conflicts (e.g. prefix identifiers with the team name)
 
+.. _multi-team-events:
+
+Events Are Not Team-scoped
+^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+.. versionadded:: 3.5.0
+
+:doc:`Events </authoring-and-scheduling/events>` are global in this release. An event belongs to no team, and
+sending events is not scoped to a team: any user who is allowed to create events can start runs of every Dag
+that subscribes to them, whichever team owns the Dag. Any user who is allowed to read events can read every
+event, including its payload. This is different from asset events, which are filtered by team as described in
+:ref:`multi-team-asset-event-filtering`.
+
+What a Dag does with an event stays with the team of the Dag. The subscriptions of a Dag and the runs that
+events start belong to the Dag, the REST API shows them only to users who can read the Dag, and the
+``event.triggered_dagruns`` metric carries the ``team_name`` of the Dag.
+
+Give the permission to create events only to producers that every team trusts. See :ref:`events-multi-team`.
+
 Architecture
 ------------
 

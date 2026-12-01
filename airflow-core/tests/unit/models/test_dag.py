@@ -65,6 +65,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.event import Event, EventDagRunQueue
 from airflow.models.hitl import HITLDetail
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance as TI
@@ -78,6 +79,7 @@ from airflow.sdk import (
     DAG,
     BaseOperator,
     CronPartitionTimetable,
+    EventSubscription,
     PartitionedAtRuntime,
     TaskGroup,
     Variable as SdkVariable,
@@ -118,6 +120,7 @@ from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_dag_bundles,
     clear_db_dags,
+    clear_db_events,
     clear_db_runs,
     clear_db_serialized_dags,
     clear_db_teams,
@@ -2807,6 +2810,7 @@ class TestDagModel:
     def _clean(self):
         clear_db_dags()
         clear_db_assets()
+        clear_db_events()
         clear_db_runs()
         clear_db_dag_bundles()
         clear_db_teams()
@@ -2831,7 +2835,7 @@ class TestDagModel:
         session.add(orm_dag)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
@@ -2850,7 +2854,7 @@ class TestDagModel:
             EmptyOperator(task_id="dummy")
 
         # there's no queue record yet, so no runs needed at this time.
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
@@ -2864,7 +2868,7 @@ class TestDagModel:
             AssetDagRunQueue(asset_id=asset_model.id, target_dag_id=dag_model.dag_id, asset_event_id=event.id)
         )
         session.flush()
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == [dag_model]
 
@@ -2874,14 +2878,14 @@ class TestDagModel:
             state=DagRunState.QUEUED,
             logical_date=pendulum.now("UTC"),
         )
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
         # increase max active runs and we should now need another run
         dag_maker.dag_model.max_active_runs = 2
         session.flush()
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == [dag_model]
 
@@ -2920,13 +2924,13 @@ class TestDagModel:
         )
         prior_run.consumed_asset_events.append(_queue_event(a_id))
         _queue_event(b_id)
-        query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+        query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
         assert query.all() == []
         assert triggered_date_by_dag == {}
 
         # A fresh event for A does.
         _queue_event(a_id)
-        query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+        query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
         assert query.all() == [dag_model]
         assert set(triggered_date_by_dag) == {dag_model.dag_id}
 
@@ -2968,7 +2972,7 @@ class TestDagModel:
         session.flush()
 
         with caplog.at_level(logging.DEBUG, logger="airflow.models.dag"):
-            _query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+            _query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
 
         assert orphan_dag_id not in triggered_date_by_dag
         assert (
@@ -3045,7 +3049,7 @@ class TestDagModel:
         session.flush()
 
         with caplog.at_level(logging.DEBUG, logger="airflow.models.dag"):
-            _query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+            _query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
 
         assert "ghost_a" not in triggered_date_by_dag
         assert "ghost_z" not in triggered_date_by_dag
@@ -3096,9 +3100,103 @@ class TestDagModel:
         # Clear identity map so N+1 on adrq.asset is exposed
         session.expire_all()
 
-        with assert_queries_count(6):
-            query, _ = DagModel.dags_needing_dagruns(session)
+        with assert_queries_count(7):
+            query, _, _ = DagModel.dags_needing_dagruns(session)
             query.all()
+
+    def _queue_event(self, dag_id: str, session, dedup_key: str = "1") -> Event:
+        event = Event(source="github", type="pull_request.labeled", dedup_key=dedup_key)
+        session.add(event)
+        session.flush()
+        session.add(EventDagRunQueue(target_dag_id=dag_id, event_id=event.id))
+        session.flush()
+        return event
+
+    def test_dags_needing_dagruns_events(self, dag_maker, session):
+        with dag_maker(
+            session=session,
+            dag_id="event_dag",
+            max_active_runs=1,
+            schedule=EventSubscription(source="github", type="pull_request.labeled"),
+            start_date=pendulum.now().add(days=-2),
+        ) as dag:
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+
+        # there's no queue record yet, so no runs needed at this time.
+        query, triggered_date_by_dag, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+        assert query.all() == []
+        assert event_triggered_dag_ids == set()
+
+        # add a queue record so we'll need a run
+        self._queue_event(dag.dag_id, session)
+        query, triggered_date_by_dag, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+        assert query.all() == [dag_model]
+        assert event_triggered_dag_ids == {dag.dag_id}
+        assert triggered_date_by_dag == {}
+
+        # create run so we don't need a run anymore (due to max active runs)
+        dag_maker.create_dagrun(
+            run_type=DagRunType.EVENT_TRIGGERED,
+            state=DagRunState.QUEUED,
+            logical_date=None,
+            run_after=pendulum.now("UTC"),
+        )
+        query, _, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+        assert query.all() == []
+        assert event_triggered_dag_ids == set()
+
+        # increase max active runs and we should now need another run
+        dag_maker.dag_model.max_active_runs = 2
+        session.flush()
+        query, _, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+        assert query.all() == [dag_model]
+        assert event_triggered_dag_ids == {dag.dag_id}
+
+    @pytest.mark.parametrize(
+        "disable",
+        [
+            pytest.param({"is_paused": True}, id="paused"),
+            pytest.param({"is_draining": True}, id="draining"),
+            pytest.param({"is_stale": True}, id="stale"),
+            pytest.param({"has_import_errors": True}, id="import_errors"),
+        ],
+    )
+    def test_dags_needing_dagruns_events_skip_inactive_dags(self, dag_maker, session, disable):
+        with dag_maker(
+            session=session,
+            dag_id="event_dag",
+            schedule=EventSubscription(source="github", type="pull_request.labeled"),
+            start_date=pendulum.now().add(days=-2),
+        ) as dag:
+            EmptyOperator(task_id="dummy")
+        dag_model = dag_maker.dag_model
+        self._queue_event(dag.dag_id, session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
+        assert query.all() == [dag_model]
+
+        session.execute(update(DagModel).where(DagModel.dag_id == dag.dag_id).values(**disable))
+        query, _, _ = DagModel.dags_needing_dagruns(session)
+        assert query.all() == []
+
+    def test_dags_needing_dagruns_events_query_count(self, dag_maker, session):
+        """Selecting the Dags with queued events costs a fixed number of queries, whatever the backlog."""
+        with dag_maker(
+            session=session,
+            dag_id="event_dag",
+            max_active_runs=10,
+            schedule=EventSubscription(source="github", type="pull_request.labeled"),
+            start_date=pendulum.now().add(days=-2),
+        ) as dag:
+            EmptyOperator(task_id="dummy")
+        for i in range(10):
+            self._queue_event(dag.dag_id, session, dedup_key=str(i))
+        session.expire_all()
+
+        with assert_queries_count(5):
+            query, _, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+            assert [dag_model.dag_id for dag_model in query.all()] == [dag.dag_id]
+        assert event_triggered_dag_ids == {dag.dag_id}
 
     def test_dags_needing_dagruns_asset_aliases(self, dag_maker, session):
         # link asset_alias hello_alias to asset hello
@@ -3118,7 +3216,7 @@ class TestDagModel:
             EmptyOperator(task_id="dummy")
 
         # there's no queue record yet, so no runs needed at this time.
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
@@ -3131,7 +3229,7 @@ class TestDagModel:
             AssetDagRunQueue(asset_id=asset_model.id, target_dag_id=dag_model.dag_id, asset_event_id=event.id)
         )
         session.flush()
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == [dag_model]
 
@@ -3141,14 +3239,14 @@ class TestDagModel:
             state=DagRunState.QUEUED,
             logical_date=pendulum.now("UTC"),
         )
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
         # increase max active runs and we should now need another run
         dag_maker.dag_model.max_active_runs = 2
         session.flush()
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == [dag_model]
 
@@ -3169,7 +3267,7 @@ class TestDagModel:
 
         # Nothing from the upstream yet, no runs needed.
         assert session.scalars(select(AssetDagRunQueue.target_dag_id)).all() == []
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert query.all() == []
 
         # Upstream triggered, now we need a run.
@@ -3178,7 +3276,7 @@ class TestDagModel:
         run_task_instance(ti, op)
 
         assert session.scalars(select(AssetDagRunQueue.target_dag_id)).all() == ["consumer"]
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert [dm.dag_id for dm in query] == ["consumer"]
 
     @pytest.mark.want_activate_assets
@@ -3198,7 +3296,7 @@ class TestDagModel:
 
         # An adrq should be created when the outlet task is run.
         run_task_instance(outlet_ti, op)
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert [dm.dag_id for dm in query] == [dag_id_to_test]
         assert session.scalars(select(AssetDagRunQueue.target_dag_id)).all() == [dag_id_to_test]
 
@@ -3206,7 +3304,7 @@ class TestDagModel:
         # Rerunning dags_needing_dagruns should clear up that adrq.
         with dag_maker(dag_id=dag_id_to_test, schedule=None, session=session):
             pass
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert query.all() == []
         assert session.scalars(select(AssetDagRunQueue.target_dag_id)).all() == []
 
@@ -3322,7 +3420,7 @@ class TestDagModel:
         session.merge(orm_dag)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         needed = query.all()
         assert [d.dag_id for d in needed] == [orm_dag.dag_id]
 
@@ -3330,14 +3428,14 @@ class TestDagModel:
         session.merge(orm_dag)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
         orm_dag.set_scheduling_state(DagSchedulingState.DRAINING)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert query.all() == []
 
         session.rollback()
@@ -3363,7 +3461,7 @@ class TestDagModel:
         session.add(orm_dag)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         needed = query.all()
         assert needed == [orm_dag]
 
@@ -3371,7 +3469,7 @@ class TestDagModel:
         session.merge(orm_dag)
         session.flush()
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         assert dag_models == []
 
@@ -3484,7 +3582,7 @@ class TestDagModel:
         )
         session.flush()
 
-        query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+        query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
         assert len(triggered_date_by_dag) == 1
         assert dag.dag_id in triggered_date_by_dag
         last_queued_time = triggered_date_by_dag[dag.dag_id]

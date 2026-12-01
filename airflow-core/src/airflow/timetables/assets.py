@@ -41,6 +41,9 @@ if typing.TYPE_CHECKING:
 def _validate_asset_time_schedule(*, timetable: Timetable, asset_condition: SerializedAssetBase) -> None:
     if timetable.asset_triggered or timetable.asset_gated:
         raise AirflowTimetableInvalid("Cannot nest asset-aware timetables")
+    # Only the subscriptions of a Dag's own timetable are stored, so a nested one would never start a run.
+    if timetable.event_triggered:
+        raise AirflowTimetableInvalid("Cannot nest an event-triggered timetable")
     if not isinstance(asset_condition, SerializedAssetBase):
         raise AirflowTimetableInvalid("All elements in 'assets' must be assets")
 

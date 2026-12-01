@@ -508,6 +508,19 @@ class CreateAssetEventsBody(BaseModel):
     access_control: AssetEventAccessControl | None = None
 
 
+class DedupKey(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="The producer's delivery id, in printable ASCII characters without spaces. Together with `source` it identifies the delivery: sending it again returns the stored event instead of storing another one. Omit it to have one generated, so the event is always stored.",
+            max_length=250,
+            min_length=1,
+            pattern="^[\\x21-\\x7E]{1,250}$",
+            title="Dedup Key",
+        ),
+    ]
+
+
 class DAGRunClearBody(BaseModel):
     """
     Dag Run serializer for clear endpoint body.
@@ -746,6 +759,20 @@ class DagRunAssetReference(BaseModel):
     ]
 
 
+class DagRunEventReference(BaseModel):
+    """
+    Dag run serializer for event responses.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    run_id: Annotated[str, Field(title="Run Id")]
+    state: Annotated[str, Field(title="State")]
+    start_date: Annotated[datetime | None, Field(title="Start Date")]
+    end_date: Annotated[datetime | None, Field(title="End Date")]
+    run_after: Annotated[datetime, Field(title="Run After")]
+    logical_date: Annotated[datetime | None, Field(title="Logical Date")]
+
+
 class DagRunMutableStates(str, Enum):
     """
     Dag Run states from which the run may be mutated (patched, deleted).
@@ -783,6 +810,7 @@ class DagRunTriggeredByType(str, Enum):
     TEST = "test"
     TIMETABLE = "timetable"
     ASSET = "asset"
+    EVENT = "event"
     BACKFILL = "backfill"
 
 
@@ -797,6 +825,7 @@ class DagRunType(str, Enum):
     OPERATOR_TRIGGERED = "operator_triggered"
     ASSET_TRIGGERED = "asset_triggered"
     ASSET_MATERIALIZATION = "asset_materialization"
+    EVENT_TRIGGERED = "event_triggered"
 
 
 class DagScheduleAssetReference(BaseModel):
@@ -981,6 +1010,34 @@ class EventLogResponse(BaseModel):
     dag_display_name: Annotated[str | None, Field(title="Dag Display Name")] = None
     task_display_name: Annotated[str | None, Field(title="Task Display Name")] = None
     team_name: Annotated[str | None, Field(title="Team Name")] = None
+
+
+class EventSubscriptionKind(str, Enum):
+    """
+    What a Dag does with the events a subscription matches.
+    """
+
+    SCHEDULE = "schedule"
+    WAIT = "wait"
+    CANCEL = "cancel"
+
+
+class EventSummaryResponse(BaseModel):
+    """
+    Event serializer for the responses that list the stored events: an event without its payload.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    source: Annotated[str, Field(title="Source")]
+    type: Annotated[str, Field(title="Type")]
+    dedup_key: Annotated[str, Field(title="Dedup Key")]
+    keys: Annotated[dict[str, str], Field(title="Keys")]
+    occurred_at: Annotated[datetime | None, Field(title="Occurred At")]
+    received_at: Annotated[datetime, Field(title="Received At")]
+    triggered_dagruns: Annotated[
+        list[DagRunEventReference],
+        Field(description="The Dag runs this event started.", title="Triggered Dagruns"),
+    ]
 
 
 class ExternalLogUrlResponse(BaseModel):
@@ -2470,6 +2527,64 @@ class ConnectionCollectionResponse(BaseModel):
     total_entries: Annotated[int, Field(title="Total Entries")]
 
 
+class CreateEventBody(BaseModel):
+    """
+    Create event request: the producer's record of something that happened outside Airflow.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source: Annotated[
+        str,
+        Field(
+            description="The system the event came from, such as `github` or `dbt_cloud`. Printable ASCII characters without spaces.",
+            max_length=250,
+            min_length=1,
+            pattern="^[\\x21-\\x7E]{1,250}$",
+            title="Source",
+        ),
+    ]
+    type: Annotated[
+        str,
+        Field(
+            description="What happened, in the source's own vocabulary, such as `pull_request.labeled`. Printable ASCII characters without spaces.",
+            max_length=250,
+            min_length=1,
+            pattern="^[\\x21-\\x7E]{1,250}$",
+            title="Type",
+        ),
+    ]
+    dedup_key: Annotated[
+        DedupKey | None,
+        Field(
+            description="The producer's delivery id, in printable ASCII characters without spaces. Together with `source` it identifies the delivery: sending it again returns the stored event instead of storing another one. Omit it to have one generated, so the event is always stored.",
+            title="Dedup Key",
+        ),
+    ] = None
+    keys: Annotated[
+        dict[str, str] | None,
+        Field(
+            description='Correlation keys that event subscriptions are matched on, such as `{"repo": "apache/airflow", "pr_number": "42"}`. Values must be strings. Their compact JSON encoding is bounded by 16384 bytes.',
+            title="Keys",
+        ),
+    ] = None
+    payload: Annotated[
+        dict[str, JsonValue] | None,
+        Field(
+            description="Opaque JSON handed to the Dags the event triggers; Airflow never interprets it. Its compact JSON encoding (UTF-8, no whitespace between tokens) is bounded by `[events] max_payload_size` bytes.",
+            title="Payload",
+        ),
+    ] = None
+    occurred_at: Annotated[
+        datetime | None,
+        Field(
+            description="When the source says it happened, from 1970-01-01T00:00:01Z to 2038-01-19T03:14:07Z, the range every supported database stores. `received_at` is set by Airflow when the event is stored.",
+            title="Occurred At",
+        ),
+    ] = None
+
+
 class DAGPatchBody(BaseModel):
     """
     Dag Serializer for updatable bodies.
@@ -2792,6 +2907,67 @@ class EventLogCollectionResponse(BaseModel):
             title="Previous Cursor",
         ),
     ] = None
+
+
+class EventResponse(BaseModel):
+    """
+    Event serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    source: Annotated[str, Field(title="Source")]
+    type: Annotated[str, Field(title="Type")]
+    dedup_key: Annotated[str, Field(title="Dedup Key")]
+    keys: Annotated[dict[str, str], Field(title="Keys")]
+    occurred_at: Annotated[datetime | None, Field(title="Occurred At")]
+    received_at: Annotated[datetime, Field(title="Received At")]
+    triggered_dagruns: Annotated[
+        list[DagRunEventReference],
+        Field(description="The Dag runs this event started.", title="Triggered Dagruns"),
+    ]
+    payload: Annotated[dict[str, JsonValue], Field(title="Payload")]
+
+
+class EventSubscriptionResponse(BaseModel):
+    """
+    Event subscription serializer for responses.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    task_id: Annotated[
+        str | None,
+        Field(
+            description="Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.",
+            title="Task Id",
+        ),
+    ]
+    kind: EventSubscriptionKind
+    source: Annotated[str, Field(title="Source")]
+    type: Annotated[str, Field(title="Type")]
+    match: Annotated[
+        dict[str, JsonValue],
+        Field(
+            description='Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.',
+            title="Match",
+        ),
+    ]
+    conf: Annotated[
+        dict[str, str],
+        Field(
+            description="Run conf name to the dotted path in the event payload it is read from.", title="Conf"
+        ),
+    ]
+    created_at: Annotated[datetime, Field(title="Created At")]
+
+
+class EventSummaryCollectionResponse(BaseModel):
+    """
+    Event collection response of the events list, whose events come without their payload.
+    """
+
+    events: Annotated[list[EventSummaryResponse], Field(title="Events")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
 
 
 class ExecutorInstanceInfoResponse(BaseModel):
@@ -3488,6 +3664,24 @@ class DagStatsCollectionResponse(BaseModel):
     """
 
     dags: Annotated[list[DagStatsResponse], Field(title="Dags")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class EventCollectionResponse(BaseModel):
+    """
+    Event collection response.
+    """
+
+    events: Annotated[list[EventResponse], Field(title="Events")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class EventSubscriptionCollectionResponse(BaseModel):
+    """
+    Event subscription collection response.
+    """
+
+    event_subscriptions: Annotated[list[EventSubscriptionResponse], Field(title="Event Subscriptions")]
     total_entries: Annotated[int, Field(title="Total Entries")]
 
 

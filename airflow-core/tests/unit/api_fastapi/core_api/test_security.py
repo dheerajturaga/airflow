@@ -36,6 +36,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     ConnectionDetails,
     DagAccessEntity,
     DagDetails,
+    EventDetails,
     PoolDetails,
     VariableDetails,
 )
@@ -57,6 +58,7 @@ from airflow.api_fastapi.core_api.security import (
     requires_access_connection_bulk,
     requires_access_dag,
     requires_access_dag_from_file_token,
+    requires_access_event,
     requires_access_event_log,
     requires_access_pool,
     requires_access_pool_bulk,
@@ -1788,3 +1790,30 @@ class TestAuthManagerDependency:
         assert auth_manager is not None
         assert hasattr(auth_manager, "get_url_login")
         assert hasattr(auth_manager, "get_url_logout")
+
+
+class TestRequiresAccessEvent:
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    def test_requires_access_event_delegates_to_the_auth_manager(self, mock_get_auth_manager, method):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_event.return_value = True
+        mock_get_auth_manager.return_value = auth_manager
+        user = Mock(spec=BaseUser)
+
+        requires_access_event(method)(Mock(spec=Request), user)
+
+        auth_manager.is_authorized_event.assert_called_once_with(
+            method=method, details=EventDetails(), user=user
+        )
+
+    @patch("airflow.api_fastapi.core_api.security.get_auth_manager")
+    def test_requires_access_event_forbids_when_the_auth_manager_denies(self, mock_get_auth_manager):
+        auth_manager = Mock(spec=BaseAuthManager)
+        auth_manager.is_authorized_event.return_value = False
+        mock_get_auth_manager.return_value = auth_manager
+
+        with pytest.raises(HTTPException) as exc_info:
+            requires_access_event("POST")(Mock(spec=Request), Mock(spec=BaseUser))
+
+        assert exc_info.value.status_code == 403

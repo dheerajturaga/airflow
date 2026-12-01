@@ -242,7 +242,11 @@ class SerializedDAG:
         if not dags:
             return
 
-        from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
+        from airflow.dag_processing.collection import (
+            AssetModelOperation,
+            DagModelOperation,
+            EventSubscriptionOperation,
+        )
         from airflow.serialization.serialized_objects import LazyDeserializedDAG
 
         log.info("Bulk-writing dags to db", count=len(dags))
@@ -263,6 +267,7 @@ class SerializedDAG:
         session.flush()  # This populates id so we can create fks in later calls.
 
         orm_dags = dag_op.find_orm_dags(session=session)  # Refetch so relationship is up to date.
+        EventSubscriptionOperation.collect(dag_op.dags).sync(orm_dags, session=session)
         asset_op.add_dag_asset_references(orm_dags, orm_assets, session=session)
         asset_op.add_dag_asset_alias_references(orm_dags, orm_asset_aliases, session=session)
         asset_op.add_dag_asset_name_uri_references(session=session)

@@ -652,6 +652,14 @@ Stable API Permissions
      - GET
      - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
      - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents``
+     - GET
+     - Events.can_read
+     - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/upstreamAssetEvents``
      - GET
      - Assets.can_read
@@ -680,6 +688,14 @@ Stable API Permissions
      - GET
      - DAGs.can_read
      - Viewer
+   * - ``/api/v2/dags/{dag_id}/eventSubscriptions``
+     - GET
+     - DAGs.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/eventSubscriptions``
+     - GET
+     - Events.can_read
+     - Viewer
    * - ``/api/v2/dags/{dag_id}/favorite``
      - POST
      - DAGs.can_read
@@ -704,6 +720,18 @@ Stable API Permissions
      - GET
      - DAGs.can_read, Audit Logs.can_read
      - Admin
+   * - ``/api/v2/events``
+     - GET
+     - Events.can_read
+     - Viewer
+   * - ``/api/v2/events``
+     - POST
+     - Events.can_create
+     - User
+   * - ``/api/v2/events/{event_id}``
+     - GET
+     - Events.can_read
+     - Viewer
    * - ``/api/v2/importErrors``
      - GET
      - ImportError.can_read

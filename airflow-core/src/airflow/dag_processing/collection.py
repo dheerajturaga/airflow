@@ -27,10 +27,12 @@ This should generally only be called by internal methods such as
 
 from __future__ import annotations
 
+import json
 import traceback
 from pathlib import PurePosixPath
 from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
+import attrs
 import structlog
 from sqlalchemy import delete, false, func, insert, or_, select, tuple_, update
 from sqlalchemy.exc import OperationalError
@@ -57,6 +59,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.dagwarning import DagWarning, DagWarningType
 from airflow.models.errors import ParseImportError
+from airflow.models.event import EventSubscriptionKind, EventSubscriptionModel
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.trigger import Trigger
 from airflow.plugins_manager import get_scheduling_class_teams
@@ -905,6 +908,7 @@ class DagModelOperation(NamedTuple):
             .options(joinedload(DagModel.schedule_asset_alias_references))
             .options(joinedload(DagModel.task_outlet_asset_references))
             .options(joinedload(DagModel.dag_owner_links))
+            .options(joinedload(DagModel.event_subscriptions))
         )
         if self.enforce_bundle_ownership:
             stmt = stmt.with_for_update(of=DagModel, key_share=True).execution_options(populate_existing=True)
@@ -1583,3 +1587,100 @@ class AssetModelOperation(NamedTuple):
             if (asset_model.name, asset_model.uri) not in self.assets:
                 # Delete all watchers for this orphaned asset
                 asset_model.watchers = []
+
+
+@attrs.define(frozen=True)
+class EventSubscriptionRow:
+    """
+    One ``event_subscription`` row a Dag declares, before it is written.
+
+    ``match`` is the JSON form of the subscription: a ``FromRun`` stays the tagged
+    ``{"__type": "from_run", "key": ...}`` dict for the scheduler to resolve. The Dag
+    processor never evaluates it.
+    """
+
+    task_id: str | None
+    kind: str
+    source: str
+    type: str
+    match: dict[str, Any]
+    conf: dict[str, str]
+
+    @classmethod
+    def from_model(cls, model: EventSubscriptionModel) -> Self:
+        return cls(
+            task_id=model.task_id,
+            kind=model.kind,
+            source=model.source,
+            type=model.type,
+            match=model.match,
+            conf=model.conf,
+        )
+
+    @property
+    def natural_key(self) -> tuple[str | None, str, str, str, str, str]:
+        """Identify the row by content, so a re-parse keeps unchanged rows instead of rewriting them."""
+        return (
+            self.task_id,
+            self.kind,
+            self.source,
+            self.type,
+            json.dumps(self.match, sort_keys=True),
+            json.dumps(self.conf, sort_keys=True),
+        )
+
+
+class EventSubscriptionOperation(NamedTuple):
+    """Collect event subscriptions from Dags and write them as ``event_subscription`` rows."""
+
+    subscriptions: dict[str, list[EventSubscriptionRow]]
+
+    @classmethod
+    def collect(cls, dags: dict[str, LazyDeserializedDAG]) -> Self:
+        return cls(
+            subscriptions={
+                dag_id: [
+                    EventSubscriptionRow(
+                        task_id=None,
+                        kind=EventSubscriptionKind.SCHEDULE.value,
+                        source=subscription.source,
+                        type=subscription.type,
+                        match=subscription.as_row_match(),
+                        conf=dict(subscription.conf),
+                    )
+                    for subscription in dag.event_subscriptions
+                ]
+                for dag_id, dag in dags.items()
+            }
+        )
+
+    def sync(self, dags: dict[str, DagModel], *, session: Session) -> None:
+        for dag_id, rows in self.subscriptions.items():
+            # Optimization: no subscriptions at all; this is faster than repeated delete().
+            if not rows:
+                dags[dag_id].event_subscriptions = []
+                continue
+            # A subscription listed twice in one schedule is one row.
+            wanted = {row.natural_key: row for row in rows}
+            # The table has no unique constraint, so two Dag processors that parse a new
+            # subscription at the same time both insert it; all but one of such rows go here.
+            stored: set[tuple[str | None, str, str, str, str, str]] = set()
+            for model in dags[dag_id].event_subscriptions:
+                key = EventSubscriptionRow.from_model(model).natural_key
+                if key in wanted and key not in stored:
+                    stored.add(key)
+                else:
+                    session.delete(model)
+            session.bulk_save_objects(
+                EventSubscriptionModel(
+                    dag_id=dag_id,
+                    task_id=row.task_id,
+                    kind=row.kind,
+                    source=row.source,
+                    type=row.type,
+                    match=row.match,
+                    conf=row.conf,
+                )
+                for key, row in wanted.items()
+                if key not in stored
+            )

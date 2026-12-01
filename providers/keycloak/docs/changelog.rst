@@ -25,6 +25,17 @@
 Changelog
 ---------
 
+.. note::
+    Airflow 3.5.0 adds events, which the Keycloak auth manager checks against a new ``Event``
+    Keycloak resource, and an ``Events`` menu entry with a menu resource of that name. Until the
+    Keycloak client is updated, access to events is denied to every user and the ``Events`` menu
+    entry is not shown; the other menu entries are not affected. Run
+    ``airflow keycloak-auth-manager create-resources`` and
+    ``airflow keycloak-auth-manager create-permissions`` again to create both resources and update
+    the existing permissions. Multi-team deployments run
+    ``airflow keycloak-auth-manager create-team <team>`` again for each existing team instead, which
+    also adds the ``Events`` menu entry to the roles of the team.
+
 0.13.0
 ......
 

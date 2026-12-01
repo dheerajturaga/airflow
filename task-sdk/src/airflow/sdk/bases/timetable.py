@@ -51,6 +51,9 @@ class BaseTimetable:
     asset_triggered: bool = False
     """Whether this timetable creates runs triggered by asset events."""
 
+    event_triggered: bool = False
+    """Whether this timetable creates runs triggered by events."""
+
     asset_gated: bool = False
     """Whether this timetable's scheduled runs are gated on an asset condition."""
 

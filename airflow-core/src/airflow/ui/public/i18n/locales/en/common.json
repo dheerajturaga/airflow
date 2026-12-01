@@ -29,6 +29,7 @@
     "auditLog": "Audit Log",
     "dagBundles": "Dag Bundles",
     "deadlines": "Deadlines",
+    "events": "Events",
     "jobs": "Jobs",
     "requiredActions": "Required Actions",
     "triggers": "Triggers",
@@ -88,6 +89,7 @@
     "runType": "Run Type",
     "sourceAssetEvent": "Source Asset Event",
     "triggeredBy": "Triggered By",
+    "triggeringEvent": "Triggering Event",
     "triggeringUser": "Triggering User"
   },
   "dagRun_one": "Dag Run",
@@ -261,6 +263,7 @@
     "asset_materialization": "Asset Materialization",
     "asset_triggered": "Asset Triggered",
     "backfill": "Backfill",
+    "event_triggered": "Event Triggered",
     "manual": "Manual",
     "operator_triggered": "Operator Triggered",
     "scheduled": "Scheduled"

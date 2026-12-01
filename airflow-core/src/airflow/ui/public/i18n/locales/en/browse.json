@@ -60,6 +60,27 @@
     },
     "title": "Deadlines"
   },
+  "events": {
+    "columns": {
+      "dedupKey": "Dedup Key",
+      "id": "Event ID",
+      "keys": "Keys",
+      "occurredAt": "Occurred At",
+      "payload": "Payload",
+      "receivedAt": "Received At",
+      "source": "Source",
+      "triggeredRuns": "Triggered Dag Runs",
+      "type": "Type"
+    },
+    "event_one": "Event",
+    "event_other": "Events",
+    "notFound": {
+      "backToList": "Back to Events",
+      "description": "Events are deleted once they are older than the retention period, so this one has most likely expired.",
+      "title": "This event no longer exists"
+    },
+    "triggeredRunsNote": "Only runs of Dags you can read are listed."
+  },
   "triggers": {
     "columns": {
       "dagsAffected": "Dags Affected",

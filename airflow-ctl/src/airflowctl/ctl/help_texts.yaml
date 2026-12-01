@@ -79,6 +79,11 @@ dagrun:
   list: "List Dag runs, optionally filtered by state and date range"
   delete: "Delete a Dag run by Dag ID and run ID"
 
+events:
+  get: "Retrieve an event by its ID"
+  list: "List all events without their payload, oldest first"
+  create: "Create an event and queue runs of the Dags subscribed to it"
+
 jobs:
   list: "List scheduler, triggerer, and other Airflow jobs"
 

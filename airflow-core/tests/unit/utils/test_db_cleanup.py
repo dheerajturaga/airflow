@@ -1373,6 +1373,9 @@ class TestDBCleanup:
             "task_outlet_asset_reference",  # leave alone for now
             "asset_dag_run_queue",  # self-managed
             "asset_event_dag_run",  # foreign keys
+            "event_dag_run_queue",  # self-managed: deleted once the scheduler creates the run; cascade from event
+            "dag_run_event",  # foreign keys: cascade from dag_run and event
+            "event_subscription",  # kept in sync by the Dag processor on every parse; cascade from dag
             "task_instance_note",  # foreign keys
             "dag_run_note",  # foreign keys
             "dag_priority_parsing_request",  # Records are purged once per DAG Processing loop, not a

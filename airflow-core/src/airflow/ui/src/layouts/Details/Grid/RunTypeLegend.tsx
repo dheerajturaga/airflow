@@ -35,6 +35,7 @@ export const RUN_TYPE_LEGEND_ORDER: Array<DAGRunResponse["run_type"]> = [
   "backfill",
   "asset_triggered",
   "asset_materialization",
+  "event_triggered",
 ];
 
 export const RunTypeLegend = () => {

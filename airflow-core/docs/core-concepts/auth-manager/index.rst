@@ -167,6 +167,11 @@ These authorization methods are:
   whether the user has permission to read the Dag runs of the Dag "dag-1".
 * ``is_authorized_asset``: Return whether the user is authorized to access Airflow assets. Some details about the asset can be provided (e.g. the asset ID).
 * ``is_authorized_asset_alias``: Return whether the user is authorized to access Airflow asset aliases. Some details about the asset alias can be provided (e.g. the asset alias ID).
+* ``is_authorized_event``: Return whether the user is authorized to access :doc:`events </authoring-and-scheduling/events>`.
+  ``GET`` asks whether the user can read events, and ``POST`` whether the user can send an event to ``POST /api/v2/events``.
+  This is an optional method: it is not abstract, so that auth managers written before events existed can still be loaded, and
+  the default implementation denies every request. An auth manager has to override it to give access to events.
+  The ``details`` argument is an ``EventDetails`` whose ``source`` and ``type`` are not set in this release, because events are authorized as one resource.
 * ``is_authorized_pool``: Return whether the user is authorized to access Airflow pools. Some details about the pool can be provided (e.g. the pool name).
 * ``is_authorized_variable``: Return whether the user is authorized to access Airflow variables. Some details about the variable can be provided (e.g. the variable key).
 * ``is_authorized_view``: Return whether the user is authorized to access a specific view in Airflow. The view is specified through ``access_view`` (e.g. ``AccessView.CLUSTER_ACTIVITY``). An optional ``team_name`` scopes the check to a team -- see :ref:`team-scoped-view-authorization` below.

@@ -38,6 +38,10 @@ uniquely identify a Dag run triggered by an asset event.
 
 .. versionadded:: 3.0.0
 
+.. versionadded:: 3.5.0
+   The runs of a Dag that is scheduled by :doc:`events <authoring-and-scheduling/events>`
+   have no logical date either, so the same applies to them.
+
 The variables listed on this page are provided via Airflow's execution-time context.
 
 When using the Task SDK, the same execution-time context is also available programmatically via the :class:`airflow.sdk.Context` object.
@@ -113,6 +117,11 @@ Variable                                    Type                  Description
                                             list[AssetEvent]]     | (there may be more than one, if there are multiple Assets with different frequencies).
                                                                   | Read more here :doc:`Assets <authoring-and-scheduling/asset-scheduling>`.
                                                                   | Added in version 2.4.
+``{{ triggering_events }}``                 list[TriggeringEvent] | The events that started the Dag run, if the Dag is scheduled by events. Each one has
+                                                                  | ``id``, ``source``, ``type``, ``keys``, ``payload``, ``occurred_at`` and ``received_at``.
+                                                                  | The list is empty in any other run.
+                                                                  | Read more here :doc:`Events <authoring-and-scheduling/events>`.
+                                                                  | Added in version 3.5.0.
 =========================================== ===================== ===================================================================
 
 The following are only available when the DagRun has a ``logical_date``

@@ -46,16 +46,28 @@ from airflow.providers.keycloak.auth_manager.cli.commands import (
 from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 
 from tests_common.test_utils.config import conf_vars
-from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS
+from tests_common.test_utils.version_compat import AIRFLOW_V_3_2_PLUS, AIRFLOW_V_3_5_PLUS
 
 # Every team role keeps "Dag Bundles" on Airflow 3.4.0, which has the menu item but not its view.
 DAG_BUNDLES_MENU = (
     ["Dag Bundles"] if hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(AccessView, "DAG_BUNDLES") else []
 )
 EXISTING_ROLES = [{"name": role_name} for role_name in (*TEAM_ROLE_NAMES, SUPER_ADMIN_ROLE_NAME)]
-EXPECTED_TEAM_MENU_RESOURCES = sorted(["Assets", "Dags", "Docs", *DAG_BUNDLES_MENU])
+# Every team role gets "Events" from Airflow 3.5.0, the first version with the menu item.
+EVENTS_MENU = ["Events"] if AIRFLOW_V_3_5_PLUS else []
+EXPECTED_TEAM_MENU_RESOURCES = sorted(["Assets", "Dags", "Docs", *DAG_BUNDLES_MENU, *EVENTS_MENU])
 EXPECTED_TEAM_ADMIN_MENU_RESOURCES = sorted(
-    ["Assets", "Connections", "Dags", "Docs", "Pools", "Variables", "XComs", *DAG_BUNDLES_MENU]
+    [
+        "Assets",
+        "Connections",
+        "Dags",
+        "Docs",
+        "Pools",
+        "Variables",
+        "XComs",
+        *DAG_BUNDLES_MENU,
+        *EVENTS_MENU,
+    ]
 )
 
 
@@ -294,6 +306,7 @@ class TestCommands:
             {"_id": "r1", "name": "Dag"},
             {"_id": "r2", "name": "Asset"},
             {"_id": "r3", "name": "Connection"},
+            {"_id": "r4", "name": "Event"},
         ]
 
         client.get_clients.return_value = [
@@ -361,7 +374,7 @@ class TestCommands:
                     "type": "scope",
                     "logic": "POSITIVE",
                     "decisionStrategy": "UNANIMOUS",
-                    "resources": ["r1", "r2"],  # Dag, Asset
+                    "resources": ["r1", "r2", "r4"],  # Dag, Asset, Event
                 },
                 skip_exists=True,
             ),
@@ -406,6 +419,7 @@ class TestCommands:
             {"_id": "r11", "name": "AssetAlias"},
             {"_id": "r12", "name": "Configuration"},
             {"_id": "r13", "name": "AdminView"},
+            {"_id": "r14", "name": "Event"},
         ]
 
         client.get_clients.return_value = [
@@ -456,7 +470,7 @@ class TestCommands:
                 "logic": "POSITIVE",
                 "decisionStrategy": "UNANIMOUS",
                 "scopes": ["3"],
-                "resources": ["r6", "r7", "r8", "r9", "r10", "r11", "r12"],
+                "resources": ["r6", "r7", "r8", "r9", "r10", "r11", "r12", "r14"],
             },
         )
         client.create_client_authz_scope_permission.assert_any_call(
@@ -533,6 +547,7 @@ class TestCommands:
             {"_id": "variable-global", "name": "Variable"},
             {"_id": "variable-team-a", "name": "Variable:team-a"},
             {"_id": "asset-global", "name": "Asset"},
+            {"_id": "event-global", "name": "Event"},
         ]
         mock_get_permission_policy_ids.return_value = ["viewer-policy", "admin-policy"]
 
@@ -548,7 +563,7 @@ class TestCommands:
                 "logic": "POSITIVE",
                 "decisionStrategy": "AFFIRMATIVE",
                 "scopes": ["scope-get", "scope-list", "scope-menu"],
-                "resources": ["dag-global", "variable-global", "asset-global"],
+                "resources": ["dag-global", "variable-global", "asset-global", "event-global"],
                 "policies": ["viewer-policy", "admin-policy"],
             },
         )
@@ -570,6 +585,7 @@ class TestCommands:
             {"_id": "dag-team-a", "name": "Dag:team-a"},
             {"_id": "dag-team-b", "name": "Dag:team-b"},
             {"_id": "asset-global", "name": "Asset"},
+            {"_id": "event-global", "name": "Event"},
         ]
         mock_get_permission_policy_ids.return_value = ["admin-policy", "superadmin-policy"]
         mock_get_policy_id.return_value = "superadmin-policy"
@@ -579,7 +595,13 @@ class TestCommands:
         client.update_client_authz_scope_permission.assert_called_once()
         payload = client.update_client_authz_scope_permission.call_args.kwargs["payload"]
         assert payload["policies"] == ["superadmin-policy"]
-        assert payload["resources"] == ["dag-global", "dag-team-a", "dag-team-b", "asset-global"]
+        assert payload["resources"] == [
+            "dag-global",
+            "dag-team-a",
+            "dag-team-b",
+            "asset-global",
+            "event-global",
+        ]
 
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_resource_permission")
     @patch("airflow.providers.keycloak.auth_manager.cli.commands._attach_policy_to_scope_permission")
@@ -644,7 +666,7 @@ class TestCommands:
             "test-id",
             permission_name="User",
             policy_name="Allow-User",
-            resource_names=["Dag", "Asset"],
+            resource_names=["Dag", "Asset", "Event"],
             _dry_run=False,
         )
         mock_attach_resource_policy.assert_any_call(

@@ -20,7 +20,7 @@ import itertools
 import json
 import logging
 from datetime import datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 import pendulum
@@ -32,6 +32,7 @@ from airflow._shared.secrets_masker import secrets_masker
 from airflow.api_fastapi.common.db.common import AsyncSessionDep
 from airflow.api_fastapi.core_api.security import GetUserDep
 from airflow.configuration import conf
+from airflow.events.validation import MAX_EVENT_KEYS_SIZE, encode_event_json
 from airflow.models import Connection, Log, Pool, Variable
 from airflow.models.task_coordinates import build_coordinate_filters
 from airflow.models.taskinstance import TaskInstance
@@ -201,6 +202,32 @@ def _mask_xcom_fields(extra_fields):
     return {k: "***" if k == "value" else v for k, v in extra_fields.items()}
 
 
+def _is_within_event_keys_limit(keys: Any) -> bool:
+    try:
+        return len(encode_event_json(keys)) <= MAX_EVENT_KEYS_SIZE
+    except ValueError:
+        return False
+
+
+def _mask_event_fields(extra_fields):
+    """
+    Mask the payload of an event, and its correlation keys when the route rejects them.
+
+    As with XCom values, the audit log records that an event was sent and which delivery it was
+    (its source, type, dedup key and correlation keys), not what it carries. A payload can be as
+    large as ``[events] max_payload_size``, which is more than the ``extra`` column of this row
+    holds on MySQL, so a copy of it would fail the request there. A copy would also outlive
+    ``[events] retention_days``, and the audit log is readable under a different permission than
+    events. This row is written before the route checks the request, so keys that are over their
+    size limit or are not strict JSON are replaced too: only keys an event can be stored with
+    are small enough to copy.
+    """
+    masked = {k: "***" if k == "payload" else v for k, v in extra_fields.items()}
+    if "keys" in masked and not _is_within_event_keys_limit(masked["keys"]):
+        masked["keys"] = "***"
+    return masked
+
+
 async def _resolve_team_name(params: dict, *, dag_id: str | None, session: AsyncSession) -> str | None:
     """
     Return the team the audited action belongs to, for the resources that own no Dag.
@@ -301,6 +328,9 @@ def action_logging(event: str | None = None):
             # Unlike Variables and Connections, an XCom update names its target only in the path
             # (``xcom_key``) and query, so the body is merged into that context, not swapped for it.
             extra_fields = _mask_xcom_fields({**extra_fields, **masked_body_json})
+        elif event_name == "create_event":
+            # The whole name, not a part of it as above: the asset event routes have "event" in theirs.
+            extra_fields = _mask_event_fields({**extra_fields, **masked_body_json})
         elif has_json_body:
             extra_fields = {**extra_fields, **masked_body_json}
 

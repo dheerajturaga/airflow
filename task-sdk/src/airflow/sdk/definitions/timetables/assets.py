@@ -105,6 +105,12 @@ def _coerce_assets(o: Collection[Asset] | BaseAsset) -> BaseAsset:
     return AssetAll(*o)
 
 
+def _validate_nested_timetable(timetable: BaseTimetable) -> None:
+    # Only the subscriptions of a Dag's own timetable are stored, so a nested one would never start a run.
+    if timetable.event_triggered:
+        raise AirflowTimetableInvalid("Cannot nest an event-triggered timetable")
+
+
 @attrs.define(kw_only=True)
 class AssetOrTimeSchedule(AssetTriggeredTimetable):
     """
@@ -126,6 +132,10 @@ class AssetOrTimeSchedule(AssetTriggeredTimetable):
     def __attrs_post_init__(self) -> None:
         self.active_runs_limit = self.timetable.active_runs_limit
         self.can_be_scheduled = self.timetable.can_be_scheduled
+
+    def validate(self) -> None:
+        super().validate()
+        _validate_nested_timetable(self.timetable)
 
 
 @attrs.define(kw_only=True)
@@ -150,3 +160,6 @@ class AssetAndTimeSchedule(BaseTimetable):
     @property
     def can_be_scheduled(self) -> bool:  # type: ignore[override]
         return self.timetable.can_be_scheduled
+
+    def validate(self) -> None:
+        _validate_nested_timetable(self.timetable)

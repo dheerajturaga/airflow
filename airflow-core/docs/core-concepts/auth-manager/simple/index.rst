@@ -70,10 +70,13 @@ Manage roles and permissions
 There is no option to manage roles and permissions in simple auth manager. They are defined as part of the simple auth manager implementation and cannot be modified.
 Here is the list of roles defined in simple auth manager. These roles can be associated to users.
 
-* **viewer**. Read-only permissions on Dags, assets and pools
+* **viewer**. Read-only permissions on Dags, assets, events and pools
 * **user**. **viewer** permissions plus all permissions (edit, create, delete) on Dags
-* **op**. **user** permissions plus all permissions on pools, assets, config, connections and variables
+* **op**. **user** permissions plus all permissions on pools, assets, events, config, connections and variables
 * **admin**. All permissions
+
+For :doc:`events </authoring-and-scheduling/events>` this means that every role can read events, and that
+sending an event to ``POST /api/v2/events`` requires the **op** or the **admin** role.
 
 Multi-team
 ----------
@@ -110,6 +113,10 @@ In this example:
 
 .. note::
     Admin role grants the user access to all resources across all teams. You can still associate an admin user to teams but it will have no effect.
+
+.. note::
+    :doc:`Events </authoring-and-scheduling/events>` are not assigned to a team. The role alone decides whether a user
+    can read or send events, whatever teams the user is associated with.
 
 Optional features
 -----------------

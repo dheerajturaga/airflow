@@ -75,6 +75,7 @@ from airflow.sdk.definitions.decorators import (
 )
 from airflow.sdk.definitions.decorators.task_group import task_group as task_group
 from airflow.sdk.definitions.edges import EdgeModifier as EdgeModifier, Label as Label
+from airflow.sdk.definitions.event import EventSubscription as EventSubscription, FromRun as FromRun
 from airflow.sdk.definitions.external_clear import ExternalClearTarget as ExternalClearTarget
 from airflow.sdk.definitions.loop import LoopDecision as LoopDecision
 from airflow.sdk.definitions.param import Param as Param
@@ -125,6 +126,9 @@ from airflow.sdk.definitions.timetables.assets import (
     AssetTriggeredTimetable,
     PartitionedAssetTimetable,
     PartitionedAtRuntime,
+)
+from airflow.sdk.definitions.timetables.event_subscription import (
+    EventTriggeredTimetable as EventTriggeredTimetable,
 )
 from airflow.sdk.definitions.timetables.events import EventsTimetable
 from airflow.sdk.definitions.timetables.interval import (
@@ -183,11 +187,14 @@ __all__ = [
     "DeltaDataIntervalTimetable",
     "DeltaTriggerTimetable",
     "EdgeModifier",
+    "EventSubscription",
+    "EventTriggeredTimetable",
     "EventsTimetable",
     "ExceptionRetryPolicy",
     "ExternalClearTarget",
     "FanOutMapper",
     "FixedKeyMapper",
+    "FromRun",
     "HourWindow",
     "IdentityMapper",
     "Label",

@@ -94,6 +94,7 @@ from airflow.api_fastapi.core_api.datamodels.dag_run import (
     DAGRunsBatchBody,
     TriggerDAGRunPostBody,
 )
+from airflow.api_fastapi.core_api.datamodels.events import EventCollectionResponse
 from airflow.api_fastapi.core_api.datamodels.task_instances import (
     ClearTaskInstanceCollectionResponse,
     NewTaskResponse,
@@ -105,10 +106,12 @@ from airflow.api_fastapi.core_api.security import (
     ReadableAssetEventsByAssetFilterDep,
     ReadableAssetEventsFilterDep,
     ReadableDagRunsFilterDep,
+    ReadableDagsFilterDep,
     requires_access_asset,
     requires_access_dag,
     requires_access_dag_run_bulk,
     requires_access_dag_run_clear_bulk,
+    requires_access_event,
 )
 from airflow.api_fastapi.core_api.services.public.assets import load_source_region, serialize_asset_events
 from airflow.api_fastapi.core_api.services.public.dag_run import (
@@ -121,11 +124,13 @@ from airflow.api_fastapi.core_api.services.public.dag_run import (
     patch_dag_run_state,
     perform_clear_dag_run,
 )
+from airflow.api_fastapi.core_api.services.public.events import serialize_events
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
 from airflow.models.asset import AssetEvent, association_table as dagrun_asset_event_table
 from airflow.models.dag_version import DagVersion
+from airflow.models.event import Event, dag_run_event_association_table
 from airflow.utils.state import DagRunState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
@@ -318,6 +323,46 @@ def get_upstream_asset_events(
         ),
         total_entries=len(events),
     )
+
+
+@dag_run_router.get(
+    "/{dag_run_id}/triggeringEvents",
+    responses=create_openapi_http_exception_doc([status.HTTP_404_NOT_FOUND]),
+    dependencies=[
+        Depends(requires_access_event(method="GET")),
+        Depends(requires_access_dag(method="GET", access_entity=DagAccessEntity.RUN)),
+    ],
+)
+def get_triggering_events(
+    dag_id: str,
+    dag_run_id: str,
+    readable_dags_filter: ReadableDagsFilterDep,
+    session: SessionDep,
+) -> EventCollectionResponse:
+    """If the Dag run is event-triggered, return the events that started it."""
+    dag_run_pk = session.scalar(
+        select(DagRun.id).where(
+            DagRun.dag_id == dag_id,
+            DagRun.run_id == dag_run_id,
+        )
+    )
+    if dag_run_pk is None:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND,
+            f"The DagRun with dag_id: `{dag_id}` and run_id: `{dag_run_id}` was not found",
+        )
+    # An event can start runs of several Dags; reading this run must not expose the runs of the others.
+    events = serialize_events(
+        session.scalars(
+            select(Event)
+            .join(dag_run_event_association_table, dag_run_event_association_table.c.event_id == Event.id)
+            .where(dag_run_event_association_table.c.dag_run_id == dag_run_pk)
+            .options(subqueryload(Event.triggered_dagruns))
+            .order_by(Event.id)
+        ),
+        readable_dag_ids=readable_dags_filter.value,
+    )
+    return EventCollectionResponse(events=events, total_entries=len(events))
 
 
 @dag_run_router.post(

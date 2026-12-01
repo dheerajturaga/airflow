@@ -224,6 +224,23 @@ Assets
 
 .. autoapiclass:: airflow.sdk.Metadata
 
+Events
+------
+
+|experimental|
+
+An event records something that happened outside Airflow. An ``EventSubscription`` names the events a Dag
+reacts to: pass one, or a list of them, as the ``schedule`` of a Dag to start a run for every matching event.
+See :doc:`apache-airflow:authoring-and-scheduling/events` for how events are sent, matched and retained.
+
+.. autoapiclass:: airflow.sdk.EventSubscription
+
+Scheduling a Dag is the only use of a subscription in this release, and a subscription used as a schedule
+rejects ``FromRun``. The class is part of the interface for subscriptions that are evaluated against an
+existing run, which no released feature uses yet.
+
+.. autoapiclass:: airflow.sdk.FromRun
+
 Timetables
 ----------
 .. autoapiclass:: airflow.sdk.AssetAndTimeSchedule
@@ -241,6 +258,8 @@ Timetables
 .. autoapiclass:: airflow.sdk.DeltaDataIntervalTimetable
 
 .. autoapiclass:: airflow.sdk.DeltaTriggerTimetable
+
+.. autoapiclass:: airflow.sdk.EventTriggeredTimetable
 
 .. autoapiclass:: airflow.sdk.EventsTimetable
 

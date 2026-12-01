@@ -56,6 +56,7 @@ from airflowctl.api.datamodels.generated import (
     ConnectionResponse,
     ConnectionTestResponse,
     CreateAssetEventsBody,
+    CreateEventBody,
     DAGCollectionResponse,
     DAGDetailsResponse,
     DAGPatchBody,
@@ -68,6 +69,8 @@ from airflowctl.api.datamodels.generated import (
     DagVersionResponse,
     DAGWarningCollectionResponse,
     DryRunBackfillCollectionResponse,
+    EventResponse,
+    EventSummaryCollectionResponse,
     ImportErrorCollectionResponse,
     ImportErrorResponse,
     JobCollectionResponse,
@@ -788,6 +791,29 @@ class DagRunOperations(BaseOperations):
         """Delete a Dag run."""
         self.client.delete(f"/dags/{_quote_path_param(dag_id)}/dagRuns/{_quote_path_param(dag_run_id)}")
         return dag_run_id
+
+
+class EventsOperations(BaseOperations):
+    """Events operations."""
+
+    def get(self, event_id: int) -> EventResponse | ServerResponseError:
+        """Get an event."""
+        self.response = self.client.get(f"events/{_quote_path_param(event_id)}")
+        return validate_response(self.response.content, EventResponse)
+
+    def list(self) -> EventSummaryCollectionResponse | ServerResponseError:
+        """List all events without their payload, oldest first."""
+        # The server lists newest first by default, so an event arriving between two page requests
+        # shifts every row down by one: the next page starts with a row already returned, and rows
+        # pushed past the last page are never returned. In id order a new event lands at the end.
+        return super().execute_list(
+            path="events", data_model=EventSummaryCollectionResponse, params={"order_by": "id"}
+        )
+
+    def create(self, event: CreateEventBody) -> EventResponse | ServerResponseError:
+        """Create an event; a source and dedup key that are already stored return the stored event."""
+        self.response = self.client.post("events", json=event.model_dump(mode="json", exclude_none=True))
+        return validate_response(self.response.content, EventResponse)
 
 
 class JobsOperations(BaseOperations):

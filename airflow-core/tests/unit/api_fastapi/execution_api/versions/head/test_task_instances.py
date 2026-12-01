@@ -68,6 +68,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
+from airflow.models.event import Event as EventModel
 from airflow.models.log import Log
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.task_state_store import TaskStateStoreModel
@@ -79,12 +80,14 @@ from airflow.sdk import Asset, TaskGroup, TriggerRule, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
+from airflow.utils.types import DagRunType
 
 from tests_common.test_utils.asserts import assert_queries_count, capture_orm_selects
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_dags,
+    clear_db_events,
     clear_db_logs,
     clear_db_runs,
     clear_db_serialized_dags,
@@ -785,6 +788,7 @@ class TestTIRunState:
         clear_db_serialized_dags()
         clear_db_dags()
         clear_db_assets()
+        clear_db_events()
 
     def teardown_method(self):
         clear_db_logs()
@@ -792,6 +796,7 @@ class TestTIRunState:
         clear_db_serialized_dags()
         clear_db_dags()
         clear_db_assets()
+        clear_db_events()
 
     def test_ti_run_context_exposes_consumed_event_partition_key(self, client, session, create_task_instance):
         """The partition key of each consumed asset event is returned in the run context."""
@@ -869,6 +874,49 @@ class TestTIRunState:
         assert [event["source_aliases"] for event in events] == [[{"name": "upstream_alias"}]] * 3
         assert len(asset_selects) == 1
         assert len(alias_selects) == 1
+
+    def test_ti_run_context_exposes_triggering_events(self, client, session, create_task_instance):
+        """An event-triggered run returns the events that started it, loaded with the run itself."""
+        ti = create_task_instance(
+            task_id="test_triggering_events",
+            state=State.QUEUED,
+            run_type=DagRunType.EVENT_TRIGGERED,
+            logical_date=None,
+            session=session,
+        )
+        event = EventModel(
+            source="github",
+            type="pull_request.labeled",
+            dedup_key="delivery-1",
+            keys={"repo": "apache/airflow", "pr_number": "42"},
+            payload={"pull_request": {"number": 42, "labels": ["preview"]}},
+            occurred_at=timezone.datetime(2026, 11, 19, 12, 0, 0),
+            received_at=timezone.datetime(2026, 11, 19, 12, 0, 5),
+        )
+        session.add(event)
+        ti.dag_run.triggering_events.append(event)
+        session.commit()
+
+        with capture_orm_selects("event") as event_selects:
+            response = client.patch(f"/execution/task-instances/{ti.id}/run", json=self.RUN_PAYLOAD)
+
+        assert response.status_code == 200
+        dag_run = response.json()["dag_run"]
+        assert dag_run["run_type"] == "event_triggered"
+        assert dag_run["triggering_events"] == [
+            {
+                "id": event.id,
+                "source": "github",
+                "type": "pull_request.labeled",
+                "keys": {"repo": "apache/airflow", "pr_number": "42"},
+                "payload": {"pull_request": {"number": 42, "labels": ["preview"]}},
+                "occurred_at": "2026-11-19T12:00:00Z",
+                "received_at": "2026-11-19T12:00:05Z",
+            }
+        ]
+        # The events are joined into the DagRun select rather than lazy-loaded afterwards.
+        assert len(event_selects) == 1
+        assert re.search(r"\bFROM dag_run\b", event_selects[0])
 
     def test_ti_run_missing_dagrun_returns_404(self, client, session, create_task_instance):
         """A missing DagRun must surface as a clean 404, not an internal 500."""
@@ -958,6 +1006,7 @@ class TestTIRunState:
                 "conf": {},
                 "triggering_user_name": None,
                 "consumed_asset_events": [],
+                "triggering_events": [],
                 "partition_key": None,
                 "partition_date": None,
                 "note": None,

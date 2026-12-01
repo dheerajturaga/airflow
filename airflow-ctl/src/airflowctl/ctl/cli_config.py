@@ -758,6 +758,10 @@ class CommandFactory:
         leading to type errors or unexpected behaviour when invoking the REST
         API.
         """
+        # Datamodel fields arrive as annotations, not names: every parametrized dict
+        # (``dict[str, str]``, ``dict[str, JsonValue]``) is a JSON object on the command line.
+        if typing.get_origin(type_name) is dict:
+            return json_dict_type
         if "|" in str(type_name):
             type_name = [t.strip() for t in str(type_name).split("|") if t.strip() != "None"].pop()
         mapping: dict[str, type | Callable] = {

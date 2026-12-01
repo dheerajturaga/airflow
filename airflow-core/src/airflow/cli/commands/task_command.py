@@ -293,9 +293,11 @@ def _get_ti(
     ti.refresh_from_task(task, pool_override=pool)
 
     ti.dag_model  # we must ensure dag model is loaded eagerly for bundle info
-    # eagerly load consumed_asset_events for template rendering (needed for triggering_asset_events context)
+    # eagerly load the run's events for template rendering (the triggering_asset_events and
+    # triggering_events context keys)
     if ti.dag_run is not None:
         _ = ti.dag_run.consumed_asset_events
+        _ = ti.dag_run.triggering_events
 
     return ti, dr_created
 

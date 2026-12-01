@@ -49,6 +49,7 @@ from airflow.serialization.definitions.deadline import (
     SerializedReferenceModels,
     SerializedVariableInterval,
 )
+from airflow.serialization.definitions.event import SerializedEventSubscription, SerializedFromRun
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import (
     WaitPolicyNotSupported,
@@ -176,6 +177,47 @@ def decode_asset_like(var: dict[str, Any]) -> SerializedAssetBase:
             return SerializedAssetUriRef(**var)
         case data_type:
             raise ValueError(f"deserialization not implemented for DAT {data_type!r}")
+
+
+def _unwrap_tagged(var: dict[str, Any], expected: DAT) -> dict[str, Any]:
+    """Strip the ``__type`` tag of a bare or ``{__type, __var}`` wrapped encoded dict."""
+    if (typ := var[Encoding.TYPE]) != expected:
+        raise ValueError(f"deserialization not implemented for DAT {typ!r}")
+    if Encoding.VAR in var:
+        return var[Encoding.VAR]
+    return {k: v for k, v in var.items() if k != Encoding.TYPE}
+
+
+def decode_from_run(var: dict[str, Any]) -> SerializedFromRun:
+    """
+    Decode a previously serialized ``FromRun`` marker.
+
+    :meta private:
+    """
+    return SerializedFromRun(key=_unwrap_tagged(var, DAT.FROM_RUN)["key"])
+
+
+def _decode_event_match_value(value: Any) -> str | SerializedFromRun:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, dict):
+        return decode_from_run(value)
+    raise ValueError(f"unsupported event subscription match value {value!r}")
+
+
+def decode_event_subscription(var: dict[str, Any]) -> SerializedEventSubscription:
+    """
+    Decode a previously serialized event subscription.
+
+    :meta private:
+    """
+    var = _unwrap_tagged(var, DAT.EVENT_SUBSCRIPTION)
+    return SerializedEventSubscription(
+        source=var["source"],
+        type=var["type"],
+        match={k: _decode_event_match_value(v) for k, v in var.get("match", {}).items()},
+        conf=dict(var.get("conf", {})),
+    )
 
 
 def decode_deadline_reference(reference_data: dict):

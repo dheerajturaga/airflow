@@ -3213,6 +3213,76 @@ export const $CreateAssetEventsBody = {
     description: 'Create asset events request.'
 } as const;
 
+export const $CreateEventBody = {
+    properties: {
+        source: {
+            type: 'string',
+            maxLength: 250,
+            minLength: 1,
+            pattern: '^[\\x21-\\x7E]{1,250}$',
+            title: 'Source',
+            description: 'The system the event came from, such as `github` or `dbt_cloud`. Printable ASCII characters without spaces.'
+        },
+        type: {
+            type: 'string',
+            maxLength: 250,
+            minLength: 1,
+            pattern: '^[\\x21-\\x7E]{1,250}$',
+            title: 'Type',
+            description: "What happened, in the source's own vocabulary, such as `pull_request.labeled`. Printable ASCII characters without spaces."
+        },
+        dedup_key: {
+            anyOf: [
+                {
+                    type: 'string',
+                    maxLength: 250,
+                    minLength: 1,
+                    pattern: '^[\\x21-\\x7E]{1,250}$'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Dedup Key',
+            description: "The producer's delivery id, in printable ASCII characters without spaces. Together with `source` it identifies the delivery: sending it again returns the stored event instead of storing another one. Omit it to have one generated, so the event is always stored."
+        },
+        keys: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Keys',
+            description: 'Correlation keys that event subscriptions are matched on, such as `{"repo": "apache/airflow", "pr_number": "42"}`. Values must be strings. Their compact JSON encoding is bounded by 16384 bytes.'
+        },
+        payload: {
+            additionalProperties: {
+                '$ref': '#/components/schemas/JsonValue'
+            },
+            type: 'object',
+            title: 'Payload',
+            description: 'Opaque JSON handed to the Dags the event triggers; Airflow never interprets it. Its compact JSON encoding (UTF-8, no whitespace between tokens) is bounded by `[events] max_payload_size` bytes.'
+        },
+        occurred_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Occurred At',
+            description: 'When the source says it happened, from 1970-01-01T00:00:01Z to 2038-01-19T03:14:07Z, the range every supported database stores. `received_at` is set by Airflow when the event is stored.'
+        }
+    },
+    additionalProperties: false,
+    type: 'object',
+    required: ['source', 'type'],
+    title: 'CreateEventBody',
+    description: "Create event request: the producer's record of something that happened outside Airflow."
+} as const;
+
 export const $DAGCollectionResponse = {
     properties: {
         dags: {
@@ -5305,6 +5375,68 @@ export const $DagRunAssetReference = {
     description: 'DagRun serializer for asset responses.'
 } as const;
 
+export const $DagRunEventReference = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        state: {
+            type: 'string',
+            title: 'State'
+        },
+        start_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Start Date'
+        },
+        end_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'End Date'
+        },
+        run_after: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Run After'
+        },
+        logical_date: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Logical Date'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'run_id', 'state', 'start_date', 'end_date', 'run_after', 'logical_date'],
+    title: 'DagRunEventReference',
+    description: 'Dag run serializer for event responses.'
+} as const;
+
 export const $DagRunMutableStates = {
     type: 'string',
     enum: ['queued', 'success', 'failed'],
@@ -5325,14 +5457,14 @@ same name in TaskInstanceState.`
 
 export const $DagRunTriggeredByType = {
     type: 'string',
-    enum: ['cli', 'operator', 'rest_api', 'ui', 'test', 'timetable', 'asset', 'backfill'],
+    enum: ['cli', 'operator', 'rest_api', 'ui', 'test', 'timetable', 'asset', 'event', 'backfill'],
     title: 'DagRunTriggeredByType',
     description: 'Class with TriggeredBy types for DagRun.'
 } as const;
 
 export const $DagRunType = {
     type: 'string',
-    enum: ['backfill', 'scheduled', 'manual', 'operator_triggered', 'asset_triggered', 'asset_materialization'],
+    enum: ['backfill', 'scheduled', 'manual', 'operator_triggered', 'asset_triggered', 'asset_materialization', 'event_triggered'],
     title: 'DagRunType',
     description: 'Class with DagRun types.'
 } as const;
@@ -5792,6 +5924,26 @@ export const $DryRunBackfillResponse = {
     description: 'Backfill serializer for responses in dry-run mode.'
 } as const;
 
+export const $EventCollectionResponse = {
+    properties: {
+        events: {
+            items: {
+                '$ref': '#/components/schemas/EventResponse'
+            },
+            type: 'array',
+            title: 'Events'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['events', 'total_entries'],
+    title: 'EventCollectionResponse',
+    description: 'Event collection response.'
+} as const;
+
 export const $EventLogCollectionResponse = {
     properties: {
         event_logs: {
@@ -6014,6 +6166,235 @@ export const $EventLogResponse = {
     required: ['event_log_id', 'when', 'dag_id', 'task_id', 'run_id', 'map_index', 'try_number', 'event', 'logical_date', 'owner', 'owner_display_name', 'extra'],
     title: 'EventLogResponse',
     description: 'Event Log Response.'
+} as const;
+
+export const $EventResponse = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        dedup_key: {
+            type: 'string',
+            title: 'Dedup Key'
+        },
+        keys: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Keys'
+        },
+        occurred_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Occurred At'
+        },
+        received_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Received At'
+        },
+        triggered_dagruns: {
+            items: {
+                '$ref': '#/components/schemas/DagRunEventReference'
+            },
+            type: 'array',
+            title: 'Triggered Dagruns',
+            description: 'The Dag runs this event started.'
+        },
+        payload: {
+            additionalProperties: {
+                '$ref': '#/components/schemas/JsonValue'
+            },
+            type: 'object',
+            title: 'Payload'
+        }
+    },
+    type: 'object',
+    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns', 'payload'],
+    title: 'EventResponse',
+    description: 'Event serializer for responses.'
+} as const;
+
+export const $EventSubscriptionCollectionResponse = {
+    properties: {
+        event_subscriptions: {
+            items: {
+                '$ref': '#/components/schemas/EventSubscriptionResponse'
+            },
+            type: 'array',
+            title: 'Event Subscriptions'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['event_subscriptions', 'total_entries'],
+    title: 'EventSubscriptionCollectionResponse',
+    description: 'Event subscription collection response.'
+} as const;
+
+export const $EventSubscriptionKind = {
+    type: 'string',
+    enum: ['schedule', 'wait', 'cancel'],
+    title: 'EventSubscriptionKind',
+    description: 'What a Dag does with the events a subscription matches.'
+} as const;
+
+export const $EventSubscriptionResponse = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        task_id: {
+            anyOf: [
+                {
+                    type: 'string'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Task Id',
+            description: 'Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.'
+        },
+        kind: {
+            '$ref': '#/components/schemas/EventSubscriptionKind'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        match: {
+            additionalProperties: {
+                '$ref': '#/components/schemas/JsonValue'
+            },
+            type: 'object',
+            title: 'Match',
+            description: 'Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.'
+        },
+        conf: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Conf',
+            description: 'Run conf name to the dotted path in the event payload it is read from.'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At'
+        }
+    },
+    type: 'object',
+    required: ['id', 'dag_id', 'task_id', 'kind', 'source', 'type', 'match', 'conf', 'created_at'],
+    title: 'EventSubscriptionResponse',
+    description: 'Event subscription serializer for responses.'
+} as const;
+
+export const $EventSummaryCollectionResponse = {
+    properties: {
+        events: {
+            items: {
+                '$ref': '#/components/schemas/EventSummaryResponse'
+            },
+            type: 'array',
+            title: 'Events'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['events', 'total_entries'],
+    title: 'EventSummaryCollectionResponse',
+    description: 'Event collection response of the events list, whose events come without their payload.'
+} as const;
+
+export const $EventSummaryResponse = {
+    properties: {
+        id: {
+            type: 'integer',
+            title: 'Id'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        dedup_key: {
+            type: 'string',
+            title: 'Dedup Key'
+        },
+        keys: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Keys'
+        },
+        occurred_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Occurred At'
+        },
+        received_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Received At'
+        },
+        triggered_dagruns: {
+            items: {
+                '$ref': '#/components/schemas/DagRunEventReference'
+            },
+            type: 'array',
+            title: 'Triggered Dagruns',
+            description: 'The Dag runs this event started.'
+        }
+    },
+    type: 'object',
+    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns'],
+    title: 'EventSummaryResponse',
+    description: 'Event serializer for the responses that list the stored events: an event without its payload.'
 } as const;
 
 export const $ExecutorInfoResponse = {
@@ -14567,7 +14948,7 @@ export const $LoopSummaryResponse = {
 
 export const $MenuItem = {
     type: 'string',
-    enum: ['Required Actions', 'Assets', 'Audit Log', 'Config', 'Connections', 'Dags', 'Dag Bundles', 'Deadlines', 'Docs', 'Jobs', 'Plugins', 'Pools', 'Providers', 'Variables', 'XComs'],
+    enum: ['Required Actions', 'Assets', 'Audit Log', 'Config', 'Connections', 'Dags', 'Dag Bundles', 'Deadlines', 'Docs', 'Events', 'Jobs', 'Plugins', 'Pools', 'Providers', 'Variables', 'XComs'],
     title: 'MenuItem',
     description: 'Define all menu items defined in the menu.'
 } as const;

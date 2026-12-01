@@ -137,6 +137,14 @@ TEST_COMMANDS = [
     'xcom delete example_bash_operator "manual__{date_param}" runme_0 {xcom_key}',
     # Delete Dag run command - needs to run after xcom ops
     'dagrun delete example_bash_operator "manual__{date_param}"',
+    # Events commands - with the fixed dedup key, the second command set repeats the delivery
+    # and gets the stored event back (200 instead of 201)
+    (
+        "events create --source=airflowctl --type=test.created --dedup-key=airflowctl-test-event"
+        ' --keys=\'{{"origin": "airflowctl"}}\' --payload=\'{{"attempt": 1, "labels": null}}\''
+    ),
+    "events list",
+    "events get 1",
     # Jobs commands
     "jobs list",
     # Pools commands
@@ -170,6 +178,9 @@ TEST_COMMANDS = [
 # The first Airflow version whose API serves each command, keyed by `_get_command_id`.
 MIN_AIRFLOW_VERSIONS = {
     "assets state-store": Version("3.3.0"),
+    "events create": Version("3.5.0"),
+    "events get": Version("3.5.0"),
+    "events list": Version("3.5.0"),
     "taskinstances state-store": Version("3.3.0"),
 }
 

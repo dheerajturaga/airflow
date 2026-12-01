@@ -21,3 +21,9 @@ def test_import():
     from airflow.providers.common.compat.security.permissions import RESOURCE_ASSET
 
     assert RESOURCE_ASSET is not None
+
+
+def test_resource_event():
+    from airflow.providers.common.compat.security.permissions import RESOURCE_EVENT
+
+    assert RESOURCE_EVENT == "Events"

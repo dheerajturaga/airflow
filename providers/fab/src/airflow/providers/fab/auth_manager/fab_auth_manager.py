@@ -86,6 +86,7 @@ from airflow.providers.fab.www.security.permissions import (
     RESOURCE_DAG_VERSION,
     RESOURCE_DAG_WARNING,
     RESOURCE_DOCS,
+    RESOURCE_EVENT,
     RESOURCE_IMPORT_ERROR,
     RESOURCE_IMPORT_ERROR_ALL,
     RESOURCE_JOB,
@@ -110,6 +111,7 @@ if TYPE_CHECKING:
     from starlette.middleware import _MiddlewareFactory
 
     from airflow.api_fastapi.auth.managers.base_auth_manager import ResourceMethod
+    from airflow.api_fastapi.auth.managers.models.resource_details import EventDetails
     from airflow.cli.cli_config import (
         CLICommand,
     )
@@ -197,6 +199,9 @@ if AIRFLOW_V_3_1_PLUS:
 
 if hasattr(MenuItem, "DEADLINES"):
     _MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE[MenuItem.DEADLINES] = RESOURCE_DAG_RUN
+
+if hasattr(MenuItem, "EVENTS"):
+    _MAP_MENU_ITEM_TO_FAB_RESOURCE_TYPE[MenuItem.EVENTS] = RESOURCE_EVENT
 
 # The Dag bundles menu item first ships in Airflow 3.4.0 and its view in 3.4.1, newer than this
 # provider's minimum Airflow. Unmapped, the view is denied to every role. Airflow 3.4.0 shows the
@@ -633,6 +638,11 @@ class FabAuthManager(BaseAuthManager[User]):
         details: AssetAliasDetails | None = None,
     ) -> bool:
         return self._is_authorized(method=method, resource_type=RESOURCE_ASSET_ALIAS, user=user)
+
+    def is_authorized_event(
+        self, *, method: ResourceMethod, user: User, details: EventDetails | None = None
+    ) -> bool:
+        return self._is_authorized(method=method, resource_type=RESOURCE_EVENT, user=user)
 
     def is_authorized_pool(
         self, *, method: ResourceMethod, user: User, details: PoolDetails | None = None

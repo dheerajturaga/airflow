@@ -66,6 +66,7 @@ from airflow.models.asset import AssetDagRunQueue, build_consumed_by_dag_clause
 from airflow.models.base import Base, StringID
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
+from airflow.models.event import EventDagRunQueue
 from airflow.models.team import Team
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.encoders import DAT, encode_deadline_alert
@@ -448,6 +449,11 @@ class DagModel(Base):
         "TaskOutletAssetReference",
         cascade="all, delete, delete-orphan",
     )
+    event_subscriptions = relationship(
+        "EventSubscriptionModel",
+        back_populates="dag",
+        cascade="all, delete, delete-orphan",
+    )
     NUM_DAGS_PER_DAGRUN_QUERY = airflow_conf.getint(
         "scheduler", "max_dagruns_to_create_per_loop", fallback=10
     )
@@ -704,7 +710,7 @@ class DagModel(Base):
         return any_deactivated
 
     @classmethod
-    def dags_needing_dagruns(cls, session: Session) -> tuple[Any, dict[str, datetime]]:
+    def dags_needing_dagruns(cls, session: Session) -> tuple[Any, dict[str, datetime], set[str]]:
         """
         Return (and lock) a list of Dag objects that are due to create a new DagRun.
 
@@ -716,6 +722,9 @@ class DagModel(Base):
         but no matching ``SerializedDagModel`` row are omitted from the asset-aware scheduling
         buckets until serialization exists; ADRQs are **not** deleted here so the scheduler can
         re-evaluate on a later run.
+
+        Returns the locked Dag rows, the triggered date of each asset-triggered Dag, and the ids of
+        the Dags with queued events (``EventDagRunQueue`` rows) that are not at ``max_active_runs``.
 
         :meta private:
         """
@@ -802,27 +811,36 @@ class DagModel(Base):
         del adrq_by_dag
 
         asset_triggered_dag_ids = set(triggered_date_by_dag.keys())
-        if asset_triggered_dag_ids:
+        # Every queued event is ready: there is no condition to evaluate. A Dag that dropped its
+        # event schedule has its stale rows deleted when the scheduler processes it.
+        event_triggered_dag_ids = set(session.scalars(select(EventDagRunQueue.target_dag_id).distinct()))
+        if dag_ids_to_check := asset_triggered_dag_ids | event_triggered_dag_ids:
             # exclude as max active runs has been reached
             exclusion_list = set(
                 session.scalars(
                     select(DagModel.dag_id)
                     .join(DagRun.dag_model)
                     .where(DagRun.state.in_((DagRunState.QUEUED, DagRunState.RUNNING)))
-                    .where(DagModel.dag_id.in_(asset_triggered_dag_ids))
+                    .where(DagModel.dag_id.in_(dag_ids_to_check))
                     .group_by(DagModel.dag_id)
                     .having(func.count() >= func.max(DagModel.max_active_runs))
                 )
             )
-            if exclusion_list:
+            if excluded_asset_dag_ids := asset_triggered_dag_ids & exclusion_list:
                 log.info(
                     "Asset-triggered Dags at max_active_runs, deferring: %s",
-                    exclusion_list,
+                    excluded_asset_dag_ids,
                 )
-                asset_triggered_dag_ids -= exclusion_list
+                asset_triggered_dag_ids -= excluded_asset_dag_ids
                 triggered_date_by_dag = {
-                    k: v for k, v in triggered_date_by_dag.items() if k not in exclusion_list
+                    k: v for k, v in triggered_date_by_dag.items() if k not in excluded_asset_dag_ids
                 }
+            if excluded_event_dag_ids := event_triggered_dag_ids & exclusion_list:
+                log.info(
+                    "Event-triggered Dags at max_active_runs, deferring: %s",
+                    excluded_event_dag_ids,
+                )
+                event_triggered_dag_ids -= excluded_event_dag_ids
 
         time_due = cls.next_dagrun_create_after <= func.now()
         # We limit so that _one_ scheduler doesn't try to do all the creation of dag runs
@@ -836,6 +854,7 @@ class DagModel(Base):
                 cls.exceeds_max_non_backfill == expression.false(),
                 or_(
                     cls.dag_id.in_(asset_triggered_dag_ids),
+                    cls.dag_id.in_(event_triggered_dag_ids),
                     and_(cls.dag_id.in_(asset_gated_ready_dag_ids), time_due),
                     and_(cls.timetable_asset_gated == expression.false(), time_due),
                 ),
@@ -847,6 +866,7 @@ class DagModel(Base):
         return (
             session.scalars(with_row_locks(query, of=cls, session=session, skip_locked=True)),
             triggered_date_by_dag,
+            event_triggered_dag_ids,
         )
 
     def calculate_dagrun_date_fields(

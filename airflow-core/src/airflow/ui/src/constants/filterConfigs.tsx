@@ -207,6 +207,11 @@ export const useFilterConfigs = () => {
       startKey: SearchParamsKeys.DEADLINE_TIME_GTE,
       type: FilterTypes.DATERANGE,
     },
+    [SearchParamsKeys.DEDUP_KEY]: {
+      hotkeyDisabled: true,
+      label: translate("browse:events.columns.dedupKey"),
+      type: FilterTypes.TEXT,
+    },
     [SearchParamsKeys.DURATION_GTE]: {
       icon: <MdHourglassEmpty />,
       label: translate("common:filters.durationFrom"),
@@ -233,6 +238,10 @@ export const useFilterConfigs = () => {
       startKey: SearchParamsKeys.AFTER,
       type: FilterTypes.DATERANGE,
     },
+    [SearchParamsKeys.EVENT_SOURCE]: {
+      label: translate("browse:events.columns.source"),
+      type: FilterTypes.TEXT,
+    },
     [SearchParamsKeys.EVENT_TYPE]: {
       label: translate("browse:auditLog.filters.eventType"),
       supportsAdvancedSearch: true,
@@ -242,6 +251,11 @@ export const useFilterConfigs = () => {
       hotkeyDisabled: true,
       icon: <MdBuild />,
       label: translate("admin:jobs.columns.executorClass"),
+      type: FilterTypes.TEXT,
+    },
+    [SearchParamsKeys.EXTERNAL_EVENT_TYPE]: {
+      hotkeyDisabled: true,
+      label: translate("browse:events.columns.type"),
       type: FilterTypes.TEXT,
     },
     [SearchParamsKeys.FAVORITE]: {
@@ -455,6 +469,13 @@ export const useFilterConfigs = () => {
       label: translate("common:taskInstance.queue"),
       supportsAdvancedSearch: true,
       type: FilterTypes.TEXT,
+    },
+    [SearchParamsKeys.RECEIVED_AT_RANGE]: {
+      endKey: SearchParamsKeys.RECEIVED_AT_LTE,
+      icon: <MdDateRange />,
+      label: translate("browse:events.columns.receivedAt"),
+      startKey: SearchParamsKeys.RECEIVED_AT_GTE,
+      type: FilterTypes.DATERANGE,
     },
     [SearchParamsKeys.RENDERED_MAP_INDEX]: {
       hotkeyDisabled: true,

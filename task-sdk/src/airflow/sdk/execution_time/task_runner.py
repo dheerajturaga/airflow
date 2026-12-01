@@ -150,6 +150,7 @@ from airflow.sdk.execution_time.context import (
     OutletEventAccessors,
     TaskStateStoreAccessor,
     TriggeringAssetEventsAccessor,
+    TriggeringEvent,
     VariableAccessor,
     _get_worker_state_store_backend,
     build_state_store_stats_tags,
@@ -404,6 +405,9 @@ class RuntimeTaskInstance(TaskInstance):
                     AssetEventDagRunReferenceResult.from_asset_event_dag_run_reference(event)
                     for event in dag_run.consumed_asset_events
                 ),
+                "triggering_events": [
+                    TriggeringEvent.from_reference(event) for event in dag_run.triggering_events or ()
+                ],
                 "task_instance_key_str": f"{self.task.dag_id}__{self.task.task_id}__{dag_run.run_id}",
                 "task_reschedule_count": from_server.task_reschedule_count or 0,
                 "prev_start_date_success": lazy_object_proxy.Proxy(

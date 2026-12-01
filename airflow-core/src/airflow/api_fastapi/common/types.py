@@ -142,6 +142,7 @@ class MenuItem(Enum):
     DAG_BUNDLES = "Dag Bundles"
     DEADLINES = "Deadlines"
     DOCS = "Docs"
+    EVENTS = "Events"
     JOBS = "Jobs"
     PLUGINS = "Plugins"
     POOLS = "Pools"

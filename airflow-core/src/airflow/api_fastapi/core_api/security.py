@@ -50,6 +50,7 @@ from airflow.api_fastapi.auth.managers.models.resource_details import (
     ConnectionDetails,
     DagAccessEntity,
     DagDetails,
+    EventDetails,
     PoolDetails,
     VariableDetails,
 )
@@ -1394,6 +1395,20 @@ def requires_access_asset_alias(method: ResourceMethod) -> Callable[[Request, Ba
         _requires_access(
             is_authorized_callback=lambda: get_auth_manager().is_authorized_asset_alias(
                 method=method, details=AssetAliasDetails(id=asset_alias_id), user=user
+            ),
+        )
+
+    return inner
+
+
+def requires_access_event(method: ResourceMethod) -> Callable[[Request, BaseUser], None]:
+    def inner(
+        request: Request,
+        user: GetUserDep,
+    ) -> None:
+        _requires_access(
+            is_authorized_callback=lambda: get_auth_manager().is_authorized_event(
+                method=method, details=EventDetails(), user=user
             ),
         )
 

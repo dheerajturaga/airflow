@@ -16,8 +16,11 @@
  * specific language governing permissions and limitations
  * under the License.
  */
-import { Text } from "@chakra-ui/react";
-import { FiCalendar } from "react-icons/fi";
+import { Text, VStack } from "@chakra-ui/react";
+import { FiCalendar, FiZap } from "react-icons/fi";
+
+import { useEventServiceGetDagEventSubscriptions } from "openapi/queries";
+import type { EventSubscriptionResponse } from "openapi/requests/types.gen";
 
 import { Tooltip } from "src/system-components";
 
@@ -28,6 +31,8 @@ import { AssetSchedule } from "./AssetSchedule";
 // Mirrors AssetTriggeredTimetable.summary on the server. It is a fixed literal sent as-is,
 // so it must be compared literally rather than through a translated string.
 const ASSET_TIMETABLE_SUMMARY = "Asset";
+// EventTriggeredTimetable.summary, a fixed literal in the same way.
+const EVENT_TIMETABLE_SUMMARY = "Event";
 
 type Props = {
   readonly assetExpression: ExpressionType | null | undefined;
@@ -35,6 +40,36 @@ type Props = {
   readonly timetableDescription?: string | null;
   readonly timetablePartitioned: boolean | null;
   readonly timetableSummary: string | null;
+};
+
+const formatSubscription = ({ match, source, type }: EventSubscriptionResponse) => {
+  const conditions = Object.entries(match).map(
+    ([key, value]) => `${key}=${typeof value === "string" ? value : JSON.stringify(value)}`,
+  );
+
+  return conditions.length === 0 ? `${source} / ${type}` : `${source} / ${type} (${conditions.join(", ")})`;
+};
+
+/**
+ * The events a Dag is scheduled on. It is the content of a lazily mounted tooltip, so a list of Dags
+ * asks for no subscriptions until one of them is hovered.
+ */
+const EventSubscriptions = ({
+  dagId,
+  timetableDescription,
+}: Pick<Props, "dagId" | "timetableDescription">) => {
+  const { data } = useEventServiceGetDagEventSubscriptions({ dagId });
+  // The endpoint returns every kind of subscription of the Dag; only these start runs.
+  const subscriptions = (data?.event_subscriptions ?? []).filter(({ kind }) => kind === "schedule");
+
+  return (
+    <VStack align="start" gap={1}>
+      <Text>{timetableDescription}</Text>
+      {subscriptions.map((subscription) => (
+        <Text key={subscription.id}>{formatSubscription(subscription)}</Text>
+      ))}
+    </VStack>
+  );
 };
 
 export const Schedule = ({
@@ -52,6 +87,17 @@ export const Schedule = ({
         timetablePartitioned={timetablePartitioned}
         timetableSummary={timetableSummary}
       />
+    ) : timetableSummary === EVENT_TIMETABLE_SUMMARY ? (
+      <Tooltip
+        content={<EventSubscriptions dagId={dagId} timetableDescription={timetableDescription} />}
+        lazyMount
+        portalled
+        unmountOnExit
+      >
+        <Text fontSize="sm">
+          <FiZap style={{ display: "inline" }} /> {timetableSummary}
+        </Text>
+      </Tooltip>
     ) : (
       <Tooltip content={timetableDescription} portalled>
         <Text fontSize="sm">

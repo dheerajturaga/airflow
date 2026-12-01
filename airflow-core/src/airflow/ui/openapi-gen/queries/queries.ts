@@ -1,8 +1,8 @@
 // generated with @7nohe/openapi-react-query-codegen@1.6.2 
 
 import { UseMutationOptions, UseQueryOptions, useMutation, useQuery } from "@tanstack/react-query";
-import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
-import { AssetStateStoreBody, BackfillPostBody, BulkBody_BulkDAGBody_, BulkBody_BulkDAGRunBody_, BulkBody_BulkTaskInstanceBody_, BulkBody_ConnectionBody_, BulkBody_PoolBody_, BulkBody_VariableBody_, BulkDAGRunClearBody, ClearPartitionsBody, ClearTaskInstancesBody, ConnectionBody, ConnectionTestRequestBody, CreateAssetEventsBody, DAGPatchBody, DAGRunClearBody, DAGRunPatchBody, DAGRunsBatchBody, DagRunState, DagSchedulingState, GenerateTokenBody, MaterializeAssetBody, PatchTaskInstanceBody, PoolBody, PoolPatchBody, ReprocessBehavior, TaskInstancesBatchBody, TaskStateStoreBody, TaskStateStorePatchBody, TriggerDAGRunPostBody, TriggerKind, TriggerStatus, UpdateHITLDetailPayload, VariableBody, XComCreateBody, XComUpdateBody } from "../requests/types.gen";
+import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, EventService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
+import { AssetStateStoreBody, BackfillPostBody, BulkBody_BulkDAGBody_, BulkBody_BulkDAGRunBody_, BulkBody_BulkTaskInstanceBody_, BulkBody_ConnectionBody_, BulkBody_PoolBody_, BulkBody_VariableBody_, BulkDAGRunClearBody, ClearPartitionsBody, ClearTaskInstancesBody, ConnectionBody, ConnectionTestRequestBody, CreateAssetEventsBody, CreateEventBody, DAGPatchBody, DAGRunClearBody, DAGRunPatchBody, DAGRunsBatchBody, DagRunState, DagSchedulingState, GenerateTokenBody, MaterializeAssetBody, PatchTaskInstanceBody, PoolBody, PoolPatchBody, ReprocessBehavior, TaskInstancesBatchBody, TaskStateStoreBody, TaskStateStorePatchBody, TriggerDAGRunPostBody, TriggerKind, TriggerStatus, UpdateHITLDetailPayload, VariableBody, XComCreateBody, XComUpdateBody } from "../requests/types.gen";
 import * as Common from "./common";
 /**
 * Get Assets
@@ -539,6 +539,19 @@ export const useDagRunServiceGetUpstreamAssetEvents = <TData = Common.DagRunServ
   dagId: string;
   dagRunId: string;
 }, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseDagRunServiceGetUpstreamAssetEventsKeyFn({ dagId, dagRunId }, queryKey), queryFn: () => DagRunService.getUpstreamAssetEvents({ dagId, dagRunId }) as TData, ...options });
+/**
+* Get Triggering Events
+* If the Dag run is event-triggered, return the events that started it.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.dagRunId
+* @returns EventCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const useDagRunServiceGetTriggeringEvents = <TData = Common.DagRunServiceGetTriggeringEventsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, dagRunId }: {
+  dagId: string;
+  dagRunId: string;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseDagRunServiceGetTriggeringEventsKeyFn({ dagId, dagRunId }, queryKey), queryFn: () => DagRunService.getTriggeringEvents({ dagId, dagRunId }) as TData, ...options });
 /**
 * Experimental: Wait for a dag run to complete, and return task results if requested.
 * 🚧 This is an experimental endpoint and may change or be removed without notice.Successful response are streamed as newline-delimited JSON (NDJSON). Each line is a JSON object representing the Dag run state.
@@ -1128,6 +1141,64 @@ export const useEventLogServiceGetEventLogs = <TData = Common.EventLogServiceGet
   teams?: string[];
   tryNumber?: number;
 } = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseEventLogServiceGetEventLogsKeyFn({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }, queryKey), queryFn: () => EventLogService.getEventLogs({ after, before, cursor, dagId, dagIdPattern, dagIdPrefixPattern, event, eventPattern, eventPrefixPattern, excludedEvents, includedEvents, limit, mapIndex, offset, orderBy, owner, ownerDisplayNamePattern, ownerDisplayNamePrefixPattern, ownerPattern, ownerPrefixPattern, regionId, regionIndex, runId, runIdPattern, runIdPrefixPattern, taskId, taskIdPattern, taskIdPrefixPattern, taskInstanceId, teams, tryNumber }) as TData, ...options });
+/**
+* Get Events
+* Get events, without their payload.
+*
+* The payload of an event can be as large as `[events] max_payload_size` allows, so it is returned
+* for one event at a time, by `GET /events/{event_id}`.
+* @param data The data for the request.
+* @param data.limit
+* @param data.offset
+* @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, source, type, received_at, occurred_at, dedup_key`
+* @param data.source Return only the events of this source.
+* @param data.type Return only the events of this type.
+* @param data.dedupKey Return only the events with this dedup key; with `source`, that names one delivery.
+* @param data.receivedAtGte
+* @param data.receivedAtGt
+* @param data.receivedAtLte
+* @param data.receivedAtLt
+* @returns EventSummaryCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const useEventServiceGetEvents = <TData = Common.EventServiceGetEventsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dedupKey, limit, offset, orderBy, receivedAtGt, receivedAtGte, receivedAtLt, receivedAtLte, source, type }: {
+  dedupKey?: string;
+  limit?: number;
+  offset?: number;
+  orderBy?: string[];
+  receivedAtGt?: string;
+  receivedAtGte?: string;
+  receivedAtLt?: string;
+  receivedAtLte?: string;
+  source?: string;
+  type?: string;
+} = {}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseEventServiceGetEventsKeyFn({ dedupKey, limit, offset, orderBy, receivedAtGt, receivedAtGte, receivedAtLt, receivedAtLte, source, type }, queryKey), queryFn: () => EventService.getEvents({ dedupKey, limit, offset, orderBy, receivedAtGt, receivedAtGte, receivedAtLt, receivedAtLte, source, type }) as TData, ...options });
+/**
+* Get Event
+* Get an event.
+* @param data The data for the request.
+* @param data.eventId
+* @returns EventResponse Successful Response
+* @throws ApiError
+*/
+export const useEventServiceGetEvent = <TData = Common.EventServiceGetEventDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ eventId }: {
+  eventId: number;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseEventServiceGetEventKeyFn({ eventId }, queryKey), queryFn: () => EventService.getEvent({ eventId }) as TData, ...options });
+/**
+* Get Dag Event Subscriptions
+* Get the event subscriptions of a Dag, as the Dag processor last stored them.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.limit
+* @param data.offset
+* @returns EventSubscriptionCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const useEventServiceGetDagEventSubscriptions = <TData = Common.EventServiceGetDagEventSubscriptionsDefaultResponse, TError = unknown, TQueryKey extends Array<unknown> = unknown[]>({ dagId, limit, offset }: {
+  dagId: string;
+  limit?: number;
+  offset?: number;
+}, queryKey?: TQueryKey, options?: Omit<UseQueryOptions<TData, TError>, "queryKey" | "queryFn">) => useQuery<TData, TError>({ queryKey: Common.UseEventServiceGetDagEventSubscriptionsKeyFn({ dagId, limit, offset }, queryKey), queryFn: () => EventService.getDagEventSubscriptions({ dagId, limit, offset }) as TData, ...options });
 /**
 * Get Extra Links
 * Get extra links for task instance.
@@ -2925,6 +2996,29 @@ export const useDagServiceUnfavoriteDag = <TData = Common.DagServiceUnfavoriteDa
 }, TContext>, "mutationFn">) => useMutation<TData, TError, {
   dagId: string;
 }, TContext>({ mutationFn: ({ dagId }) => DagService.unfavoriteDag({ dagId }) as unknown as Promise<TData>, ...options });
+/**
+* Create Event
+* Store an event and queue a run for every Dag whose schedule subscribes to it.
+*
+* A delivery that is already stored (same `source` and `dedup_key`) is returned with status 200 instead
+* of being stored again. The compact JSON encoding of `payload` is bounded by
+* `[events] max_payload_size` bytes and that of `keys` by 16384 bytes (413), and the events of one
+* `source` by the rate limit `[events] max_events_per_minute_per_source` (429 with a `Retry-After`
+* header). `payload` and `keys` must be JSON that every database stores unchanged (422): no NaN,
+* Infinity, lone surrogates or NUL characters, at most 100 levels of objects and arrays, integers within
+* 64 bits and object names of at most 65535 bytes. `occurred_at` must lie between 1970-01-01T00:00:01Z
+* and 2038-01-19T03:14:07Z (422).
+* @param data The data for the request.
+* @param data.requestBody
+* @returns EventResponse An event with this `source` and `dedup_key` was already stored; it is returned unchanged.
+* @returns EventResponse Successful Response
+* @throws ApiError
+*/
+export const useEventServiceCreateEvent = <TData = Common.EventServiceCreateEventMutationResult, TError = unknown, TContext = unknown>(options?: Omit<UseMutationOptions<TData, TError, {
+  requestBody: CreateEventBody;
+}, TContext>, "mutationFn">) => useMutation<TData, TError, {
+  requestBody: CreateEventBody;
+}, TContext>({ mutationFn: ({ requestBody }) => EventService.createEvent({ requestBody }) as unknown as Promise<TData>, ...options });
 /**
 * Get Task Instances Batch
 * Get list of task instances.

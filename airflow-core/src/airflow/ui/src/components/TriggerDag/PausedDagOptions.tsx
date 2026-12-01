@@ -38,6 +38,7 @@ const NON_BACKFILL_RUN_TYPES: Array<Exclude<DagRunType, "backfill">> = [
   "operator_triggered",
   "asset_triggered",
   "asset_materialization",
+  "event_triggered",
 ];
 
 type PausedDagOptionsProps = {
