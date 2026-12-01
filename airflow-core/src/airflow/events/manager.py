@@ -89,8 +89,10 @@ class EventManager:
             releasing the locks.
         :raises InvalidEventError: If ``source``, ``type`` or ``dedup_key`` is not 1 to 250 printable
             ASCII characters without spaces, ``keys`` is not an object of strings, ``payload`` is not
-            an object, one of the two holds something not every database stores unchanged, or
-            ``occurred_at`` is not a timezone-aware datetime in the range every database stores.
+            an object, one of the two holds something not every database stores unchanged or an
+            object member whose name is a reserved serialization key (``FORBIDDEN_XCOM_KEYS``, as
+            for Dag run conf and XCom values), or ``occurred_at`` is not a timezone-aware datetime
+            in the range every database stores.
             Nothing is read or written in that case.
         :raises EventTooLargeError: If the compact JSON encoding of ``payload`` is over
             ``[events] max_payload_size`` bytes or that of ``keys`` over 16384 bytes. A subclass of

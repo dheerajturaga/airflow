@@ -25,6 +25,8 @@ import re
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
+from airflow.api_fastapi.core_api.datamodels.common import find_reserved_keys
+
 if TYPE_CHECKING:
     from collections.abc import Iterable
 
@@ -171,11 +173,13 @@ def _encode_event_field(field: str, value: Any) -> bytes:
 
 def validate_event_content(*, keys: Any, payload: Any, max_payload_size: int) -> None:
     """
-    Check that ``keys`` and ``payload`` can be stored with an event.
+    Check that ``keys`` and ``payload`` can be stored with an event and copied to runs and tasks.
 
     :param max_payload_size: The number of bytes the compact JSON encoding of ``payload`` may have.
     :raises InvalidEventError: If ``keys`` is not an object of strings, ``payload`` is not an
-        object, or one of them holds something :func:`encode_event_json` refuses.
+        object, one of them holds something :func:`encode_event_json` refuses, or an object at any
+        depth of one of them has a member whose name is a reserved serialization key
+        (``FORBIDDEN_XCOM_KEYS``), which Dag run conf and XCom values cannot hold either.
     :raises EventTooLargeError: If the compact JSON encoding of ``payload`` is over
         ``max_payload_size`` bytes, or that of ``keys`` over ``MAX_EVENT_KEYS_SIZE`` bytes.
     """
@@ -193,3 +197,13 @@ def validate_event_content(*, keys: Any, payload: Any, max_payload_size: int) ->
         raise EventTooLargeError(
             f"The event keys exceed the {MAX_EVENT_KEYS_SIZE} bytes allowed for their compact JSON encoding"
         )
+    # An event is copied into the conf of the runs it starts and into XCom when a task returns it,
+    # so it holds what those may hold. The string values are not decoded: a string stays a string
+    # on each of these paths. The checks above bound the nesting that this one recurses into.
+    for field, value in (("payload", payload), ("keys", keys)):
+        if found := find_reserved_keys(value, root=field):
+            path, names = found
+            raise InvalidEventError(
+                f"{path} contains reserved serialization keys: {', '.join(names)}. "
+                "These keys are reserved for internal use."
+            )

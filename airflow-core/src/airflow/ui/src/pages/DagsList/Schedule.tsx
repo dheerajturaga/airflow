@@ -17,6 +17,7 @@
  * under the License.
  */
 import { Text, VStack } from "@chakra-ui/react";
+import { useTranslation } from "react-i18next";
 import { FiCalendar, FiZap } from "react-icons/fi";
 
 import { useEventServiceGetDagEventSubscriptions } from "openapi/queries";
@@ -58,9 +59,12 @@ const EventSubscriptions = ({
   dagId,
   timetableDescription,
 }: Pick<Props, "dagId" | "timetableDescription">) => {
+  const { t: translate } = useTranslation("components");
   const { data } = useEventServiceGetDagEventSubscriptions({ dagId });
   // The endpoint returns every kind of subscription of the Dag; only these start runs.
   const subscriptions = (data?.event_subscriptions ?? []).filter(({ kind }) => kind === "schedule");
+  // Only the first page is asked for, so a Dag scheduled on more subscriptions says how many are left out.
+  const hiddenCount = (data?.total_entries ?? 0) - (data?.event_subscriptions.length ?? 0);
 
   return (
     <VStack align="start" gap={1}>
@@ -68,6 +72,7 @@ const EventSubscriptions = ({
       {subscriptions.map((subscription) => (
         <Text key={subscription.id}>{formatSubscription(subscription)}</Text>
       ))}
+      {hiddenCount > 0 ? <Text>{translate("limitedList", { count: hiddenCount })}</Text> : undefined}
     </VStack>
   );
 };

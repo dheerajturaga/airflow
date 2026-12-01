@@ -20,6 +20,8 @@ import re
 
 import attrs
 
+from airflow.sdk._shared.serialization import FORBIDDEN_XCOM_KEYS
+
 __all__ = ["EventSubscription", "FromRun"]
 
 
@@ -81,6 +83,14 @@ def _validate_match(instance, attribute, value):
             raise ValueError(
                 f"{type(instance).__name__} {attribute.name} value for {key!r} must be a string or FromRun"
             )
+    # The API server stores no event whose keys or payload have a member of one of these names
+    # (validate_event_content in airflow-core), so the subscription would never match.
+    if reserved := FORBIDDEN_XCOM_KEYS & value.keys():
+        raise ValueError(
+            f"{type(instance).__name__} {attribute.name} contains reserved serialization keys: "
+            f"{', '.join(sorted(reserved))}. These keys are reserved for internal use, so no event "
+            "can carry them."
+        )
 
 
 def _validate_conf(instance, attribute, value):
@@ -92,6 +102,22 @@ def _validate_conf(instance, attribute, value):
         if not isinstance(path, str) or not path:
             raise ValueError(
                 f"{type(instance).__name__} {attribute.name} value for {name!r} must be a non-empty string"
+            )
+    # The names become the top-level names of the run conf, and the API server refuses a run conf
+    # with one of these from every other producer (check_conf_reserved_keys in airflow-core).
+    if reserved := FORBIDDEN_XCOM_KEYS & value.keys():
+        raise ValueError(
+            f"{type(instance).__name__} {attribute.name} contains reserved serialization keys: "
+            f"{', '.join(sorted(reserved))}. These keys are reserved for internal use."
+        )
+    # A segment of a path names a member of the payload (read_payload_path in airflow-core), and no
+    # payload has a member of one of these names, so the conf entry would never be filled.
+    for name, path in value.items():
+        if reserved := FORBIDDEN_XCOM_KEYS.intersection(path.split(".")):
+            raise ValueError(
+                f"{type(instance).__name__} {attribute.name} value for {name!r} reads reserved "
+                f"serialization keys: {', '.join(sorted(reserved))}. These keys are reserved for "
+                "internal use, so no event payload can hold them."
             )
 
 
@@ -118,9 +144,12 @@ class EventSubscription:
         printable ASCII characters without spaces.
     :param match: Correlation keys the event must carry, each with the expected value. Every entry
         must match; a key that is not listed matches any value. A :class:`FromRun` value is read
-        from the conf of an existing run, so a subscription used as a ``schedule`` rejects it.
+        from the conf of an existing run, so a subscription used as a ``schedule`` rejects it. A key
+        cannot be a reserved serialization key such as ``__type``, which no event can carry.
     :param conf: Run conf entries to fill from the event payload, as a mapping from the conf name
-        to a dotted path into the payload, e.g. ``{"pr_number": "pull_request.number"}``.
+        to a dotted path into the payload, e.g. ``{"pr_number": "pull_request.number"}``. A conf name
+        cannot be a reserved serialization key such as ``__type``, which no run conf can hold, and a
+        path cannot go through one, as no payload can hold it.
     """
 
     source: str = attrs.field(validator=_validate_identifier)

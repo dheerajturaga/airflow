@@ -193,6 +193,13 @@ class TestEventManager:
                 id="keys_not_strings",
             ),
             pytest.param(
+                {"payload": {"object": {"__version__": 1}}},
+                InvalidEventError,
+                "payload.object contains reserved serialization keys: __version__. "
+                "These keys are reserved for internal use.",
+                id="payload_reserved_serialization_key",
+            ),
+            pytest.param(
                 {"payload": {"blob": "x" * 54}},
                 EventTooLargeError,
                 "The event payload exceeds the 64 bytes allowed by [events] max_payload_size",

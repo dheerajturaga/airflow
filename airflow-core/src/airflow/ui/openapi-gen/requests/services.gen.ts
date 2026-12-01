@@ -2711,8 +2711,11 @@ export class EventService {
      * `source` by the rate limit `[events] max_events_per_minute_per_source` (429 with a `Retry-After`
      * header). `payload` and `keys` must be JSON that every database stores unchanged (422): no NaN,
      * Infinity, lone surrogates or NUL characters, at most 100 levels of objects and arrays, integers within
-     * 64 bits and object names of at most 65535 bytes. `occurred_at` must lie between 1970-01-01T00:00:01Z
-     * and 2038-01-19T03:14:07Z (422).
+     * 64 bits and object names of at most 65535 bytes. No object in them, at any depth, may have a member
+     * whose name is a reserved serialization key (`__classname__`, `__version__`, `__data__`, `__id__`,
+     * `__cache__`, `__type`, `__source`, `__var`), the rule that also applies to Dag run conf, XCom values
+     * and Human-in-the-loop input (422). `occurred_at` must lie between 1970-01-01T00:00:01Z and
+     * 2038-01-19T03:14:07Z (422).
      * @param data The data for the request.
      * @param data.requestBody
      * @returns EventResponse An event with this `source` and `dedup_key` was already stored; it is returned unchanged.

@@ -58,7 +58,10 @@ def find_reserved_keys(
     with ``serde.serialize``.
     """
 
-    def walk(obj: Any, path: str) -> tuple[str, list[str]] | None:
+    # The path is put together on the way back from a hit, innermost segment first. Formatting it
+    # on the way down costs the length of the path for every member visited, which is quadratic in
+    # the size of a value with long names above a long list.
+    def walk(obj: Any) -> tuple[list[str], list[str]] | None:
         if isinstance(obj, str):
             if not decode_json_strings:
                 return None
@@ -66,21 +69,27 @@ def find_reserved_keys(
                 decoded = json.loads(obj)
             except (ValueError, TypeError):
                 return None
-            return walk(decoded, path) if isinstance(decoded, (dict, list)) else None
+            return walk(decoded) if isinstance(decoded, (dict, list)) else None
         if isinstance(obj, Mapping):
             found = FORBIDDEN_XCOM_KEYS & obj.keys()
             if found:
-                return path, sorted(found)
+                return [], sorted(found)
             for key, item in obj.items():
-                if hit := walk(item, f"{path}.{key}"):
+                if hit := walk(item):
+                    hit[0].append(f".{key}")
                     return hit
         elif isinstance(obj, (list, tuple)):
             for index, item in enumerate(obj):
-                if hit := walk(item, f"{path}[{index}]"):
+                if hit := walk(item):
+                    hit[0].append(f"[{index}]")
                     return hit
         return None
 
-    return walk(value, root)
+    hit = walk(value)
+    if hit is None:
+        return None
+    segments, keys = hit
+    return root + "".join(reversed(segments)), keys
 
 
 def check_conf_reserved_keys(conf: dict | None, *, root: str) -> dict | None:

@@ -23,6 +23,7 @@ from typing import Any
 
 import attrs
 
+from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
 from airflow.events.validation import validate_event_identifier
 from airflow.serialization.enums import DagAttributeTypes as DAT
 
@@ -80,18 +81,43 @@ class SerializedEventSubscription:
         cannot store fails the write of every Dag parsed with it, and one that ingest cannot
         evaluate fails every event of its source and type.
 
-        :raises ValueError: If ``source`` or ``type`` is not an event identifier, or ``match`` or
-            ``conf`` has a name or a ``conf`` path that is not a non-empty string.
+        :raises ValueError: If ``source`` or ``type`` is not an event identifier, ``match`` or
+            ``conf`` has a name or a ``conf`` path that is not a non-empty string, or a ``match``
+            name, a ``conf`` name or a segment of a ``conf`` path is a reserved serialization key.
         """
         validate_event_identifier("subscription source", self.source)
         validate_event_identifier("subscription type", self.type)
         if not all(isinstance(name, str) and name for name in self.match):
             raise ValueError("Event subscription match keys must be non-empty strings")
+        # validate_event_content stores no event whose keys or payload have a member of one of these
+        # names, so the subscription would never match.
+        if reserved := FORBIDDEN_XCOM_KEYS & self.match.keys():
+            raise ValueError(
+                "Event subscription match contains reserved serialization keys: "
+                f"{', '.join(sorted(reserved))}. These keys are reserved for internal use, so no "
+                "event can carry them."
+            )
         for name, path in self.conf.items():
             if not isinstance(name, str) or not name:
                 raise ValueError("Event subscription conf keys must be non-empty strings")
             if not isinstance(path, str) or not path:
                 raise ValueError(f"Event subscription conf value for {name!r} must be a non-empty string")
+        # The names become the top-level names of the run conf, which check_conf_reserved_keys
+        # refuses with one of these from every other producer.
+        if reserved := FORBIDDEN_XCOM_KEYS & self.conf.keys():
+            raise ValueError(
+                "Event subscription conf contains reserved serialization keys: "
+                f"{', '.join(sorted(reserved))}. These keys are reserved for internal use."
+            )
+        # A segment names a member of the payload (read_payload_path), and no payload has a member
+        # of one of these names, so the conf entry would never be filled.
+        for name, path in self.conf.items():
+            if reserved := FORBIDDEN_XCOM_KEYS.intersection(path.split(".")):
+                raise ValueError(
+                    f"Event subscription conf value for {name!r} reads reserved serialization keys: "
+                    f"{', '.join(sorted(reserved))}. These keys are reserved for internal use, so no "
+                    "event payload can hold them."
+                )
 
     def as_row_match(self) -> dict[str, Any]:
         """

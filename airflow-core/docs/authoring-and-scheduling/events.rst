@@ -259,6 +259,12 @@ A request is rejected with ``422``, and no event is stored, when:
   database stores unchanged: the NUL character (``\u0000``) in a string, more than 100 levels of objects
   and arrays inside each other, an integer below -2\ :sup:`63` or above 2\ :sup:`64`\ -1, or the name of an
   object member that is longer than 65535 bytes;
+* ``payload`` or ``keys`` of an otherwise valid request contains, at any depth, an object with a member
+  whose name is one of Airflow's reserved serialization keys: ``__classname__``, ``__version__``,
+  ``__data__``, ``__id__``, ``__cache__``, ``__type``, ``__source`` or ``__var``. Airflow applies the same
+  rule to Dag run conf, XCom values and Human-in-the-loop input, and the payload of an event fills the conf
+  of the runs it starts. The response names the object and the keys it holds. A producer whose data has
+  such a member has to rename it before it sends the event;
 * the body contains a field other than ``source``, ``type``, ``dedup_key``, ``keys``, ``payload`` and
   ``occurred_at``.
 
@@ -388,6 +394,9 @@ every entry of ``match`` is equal to the key of the same name in the event:
 * Keys of the event that ``match`` does not name can have any value.
 * A subscription without ``match`` matches every event of its ``source`` and ``type``.
 * Names and values are strings, and they are compared for equality. There are no patterns and no ranges.
+* A name cannot be one of Airflow's reserved serialization keys (``__classname__``, ``__version__``,
+  ``__data__``, ``__id__``, ``__cache__``, ``__type``, ``__source``, ``__var``). No event can carry a key of
+  such a name, so the subscription could never match, and it is a ``ValueError`` when the Dag is parsed.
 
 With the subscription above, an event with the keys ``{"repo": "apache/airflow", "label": "preview",
 "pr_number": "42"}`` matches. An event with the keys ``{"repo": "apache/airflow"}`` does not, because it has
@@ -430,6 +439,10 @@ follows each path and stores the value it finds under the name:
   key is always a string.
 * A path that the payload does not have is left out of the run conf.
 * A key that contains a dot cannot be selected.
+* A name cannot be one of Airflow's reserved serialization keys (``__classname__``, ``__version__``,
+  ``__data__``, ``__id__``, ``__cache__``, ``__type``, ``__source``, ``__var``), which no Dag run conf can
+  hold. A segment of a path cannot be one of them either, because no payload has a member of such a name.
+  Such a subscription is a ``ValueError`` when the Dag is parsed.
 
 The conf of an event-triggered run holds what the mapping produced and nothing else. A subscription without
 ``conf`` gives the run an empty conf. Correlation keys are not copied into the conf; a task reads them from
@@ -586,7 +599,8 @@ UI
   As in the REST API, only the runs of Dags that the user can read are shown.
 * The page of an event-triggered Dag run shows the triggering event and links to it.
 * The Dags list shows **Event** as the schedule of a Dag that is scheduled by events. Its tooltip lists the
-  subscriptions of the Dag.
+  subscriptions of the Dag. For a Dag with more of them than one page of the REST API holds (50 by default),
+  it lists the first page and says how many more there are.
 * Event-triggered runs have their own run type, **Event Triggered**, in the run type filters and in the
   legend of the grid.
 

@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import math
 import pickle
+import re
 import sys
 from collections.abc import Iterator
 from datetime import datetime, timedelta
@@ -32,6 +33,7 @@ from kubernetes.client import Configuration, models as k8s
 from pendulum.tz.timezone import FixedTimezone, Timezone
 from uuid6 import uuid7
 
+from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels import taskinstance as ti_datamodel
 from airflow.callbacks.callback_requests import DagCallbackRequest, TaskCallbackRequest
@@ -1104,6 +1106,55 @@ def test_serialized_event_subscription_as_row_match():
     assert row_match == {"repo": "apache/airflow", "pr_number": {"__type": "from_run", "key": "pr_number"}}
     assert type(row_match["pr_number"]["__type"]) is str
     assert SerializedEventSubscription(source="github", type="push").as_row_match() == {}
+
+
+@pytest.mark.parametrize("name", sorted(FORBIDDEN_XCOM_KEYS))
+def test_serialized_event_subscription_rejects_a_conf_name_that_no_run_conf_can_hold(name):
+    subscription = SerializedEventSubscription(
+        source="github", type="push", conf={"sha": "head_commit.id", name: "head_commit"}
+    )
+    message = (
+        f"Event subscription conf contains reserved serialization keys: {name}. "
+        "These keys are reserved for internal use."
+    )
+
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        subscription.validate()
+
+
+@pytest.mark.parametrize("name", sorted(FORBIDDEN_XCOM_KEYS))
+def test_serialized_event_subscription_rejects_a_match_key_that_no_event_can_carry(name):
+    subscription = SerializedEventSubscription(
+        source="github", type="push", match={"repo": "apache/airflow", name: SerializedFromRun(key="kind")}
+    )
+    message = (
+        f"Event subscription match contains reserved serialization keys: {name}. "
+        "These keys are reserved for internal use, so no event can carry them."
+    )
+
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        subscription.validate()
+
+
+@pytest.mark.parametrize(
+    ("path", "names"),
+    [
+        *(pytest.param(f"head_commit.{name}.id", name, id=name) for name in sorted(FORBIDDEN_XCOM_KEYS)),
+        pytest.param("__type", "__type", id="only_segment"),
+        pytest.param("__var.head_commit.__type", "__type, __var", id="first_and_last_segment"),
+    ],
+)
+def test_serialized_event_subscription_rejects_a_conf_path_through_a_name_that_no_payload_can_hold(
+    path, names
+):
+    subscription = SerializedEventSubscription(source="github", type="push", conf={"ref": "ref", "sha": path})
+    message = (
+        f"Event subscription conf value for 'sha' reads reserved serialization keys: {names}. "
+        "These keys are reserved for internal use, so no event payload can hold them."
+    )
+
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        subscription.validate()
 
 
 def test_serialized_event_subscription_is_hashable():

@@ -5414,6 +5414,13 @@ class TestWeightRule:
             OperatorSerialization.serialize(op)
 
 
+class UncheckedEventTimetable(EventTriggeredTimetable):
+    """A plugin timetable that runs a Dag on events and does not check its subscriptions."""
+
+    def validate(self) -> None:
+        pass
+
+
 class TestValidateSerializedDag:
     @staticmethod
     def _serialize() -> dict:
@@ -5519,6 +5526,24 @@ class TestValidateSerializedDag:
                 "Event subscription conf value for 'pr_number' must be a non-empty string",
                 id="conf-path-empty",
             ),
+            pytest.param(
+                {"conf": {"sha": "pull_request.head.sha", "__var": "pull_request", "__type": "action"}},
+                "Event subscription conf contains reserved serialization keys: __type, __var. "
+                "These keys are reserved for internal use.",
+                id="conf-reserved-names",
+            ),
+            pytest.param(
+                {"match": {"repo": "apache/airflow", "__var": "x", "__type": "Pointer"}},
+                "Event subscription match contains reserved serialization keys: __type, __var. "
+                "These keys are reserved for internal use, so no event can carry them.",
+                id="match-reserved-names",
+            ),
+            pytest.param(
+                {"conf": {"sha": "head_commit.__data__.id"}},
+                "Event subscription conf value for 'sha' reads reserved serialization keys: __data__. "
+                "These keys are reserved for internal use, so no event payload can hold them.",
+                id="conf-path-through-a-reserved-name",
+            ),
         ],
     )
     def test_rejects_an_event_subscription_the_sdk_would_not_build(self, change, reason):
@@ -5528,6 +5553,23 @@ class TestValidateSerializedDag:
         data["dag"]["timetable"]["__var"]["event_subscriptions"][0].update(change)
 
         error = f"Dag 'checked_dag' has an invalid timetable: {reason}"
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @mock.patch("airflow.plugins_manager.get_timetables_plugins", autospec=True)
+    def test_rejects_an_event_subscription_that_a_plugin_timetable_does_not_check(self, mock_get_plugins):
+        path = f"{UncheckedEventTimetable.__module__}.{UncheckedEventTimetable.__qualname__}"
+        mock_get_plugins.return_value = {path: UncheckedEventTimetable}
+        with DAG(dag_id="checked_dag", schedule=EventSubscription(source="github", type="push")) as dag:
+            BaseOperator(task_id="extract")
+        data = DagSerialization.to_dict(dag)
+        data["dag"]["timetable"]["__type"] = path
+        data["dag"]["timetable"]["__var"]["event_subscriptions"][0]["conf"] = {"__type": "action"}
+
+        error = (
+            "Dag 'checked_dag' has an invalid timetable: Event subscription conf contains reserved "
+            "serialization keys: __type. These keys are reserved for internal use."
+        )
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
             DagSerialization.validate_serialized_dag(data)
 

@@ -25,6 +25,7 @@ from typing import Any
 
 import pytest
 
+from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
 from airflow.events.validation import (
     EVENT_IDENTIFIER_PATTERN,
     MAX_EVENT_KEYS_SIZE,
@@ -213,6 +214,12 @@ def test_validate_event_content_accepts_keys_and_payload_at_their_size_limits():
             "The event keys exceed the 16384 bytes allowed for their compact JSON encoding",
             id="keys_one_byte_over",
         ),
+        pytest.param(
+            {},
+            {"__type": "x" * 52},
+            "The event payload exceeds the 64 bytes allowed by [events] max_payload_size",
+            id="payload_over_with_a_reserved_key",
+        ),
     ],
 )
 def test_validate_event_content_bounds_the_compact_encoding(keys, payload, message):
@@ -256,6 +263,60 @@ def test_validate_event_content_rejects_and_names_the_field(keys, payload, messa
         validate_event_content(keys=keys, payload=payload, max_payload_size=1024)
 
     assert not isinstance(raised.value, EventTooLargeError)
+
+
+RESERVED_KEY_CASES = [
+    pytest.param(field, value, path, name, id=f"{place}-{name}")
+    for name in sorted(FORBIDDEN_XCOM_KEYS)
+    for place, field, value, path in (
+        ("payload", "payload", {"action": "labeled", name: "x"}, "payload"),
+        (
+            "payload_in_an_object",
+            "payload",
+            {"pull_request": {"head": {name: {"sha": "abc123"}}}},
+            "payload.pull_request.head",
+        ),
+        (
+            "payload_in_an_array",
+            "payload",
+            {"checks": [{"name": "lint"}, [{name: None}]]},
+            "payload.checks[1][0]",
+        ),
+        # The values of keys are strings, so keys have no deeper level.
+        ("keys", "keys", {"repo": "apache/airflow", name: "x"}, "keys"),
+    )
+]
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "path", "names"),
+    [
+        *RESERVED_KEY_CASES,
+        pytest.param(
+            "payload",
+            {"asset": {"__var": {"name": "n"}, "__type": "dict"}},
+            "payload.asset",
+            "__type, __var",
+            id="payload_several_in_one_object",
+        ),
+    ],
+)
+def test_validate_event_content_rejects_a_reserved_serialization_key(field, value, path, names):
+    message = (
+        f"{path} contains reserved serialization keys: {names}. These keys are reserved for internal use."
+    )
+
+    with pytest.raises(InvalidEventError, match=f"^{re.escape(message)}$") as raised:
+        validate_event_content(**{"keys": {}, "payload": {}, field: value}, max_payload_size=1024)
+
+    assert not isinstance(raised.value, EventTooLargeError)
+
+
+def test_validate_event_content_reads_a_string_as_a_string():
+    # Nothing an event is copied to parses a string, unlike an XCom value set through the REST API.
+    validate_event_content(
+        keys={"raw": '{"__type": "dict"}'}, payload={"raw": '{"__classname__": "x"}'}, max_payload_size=1024
+    )
 
 
 @pytest.mark.parametrize(

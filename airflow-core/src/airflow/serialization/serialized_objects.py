@@ -2249,6 +2249,14 @@ class DagSerialization(BaseSerialization):
             timetable.validate()
         except AirflowTimetableInvalid as e:
             raise DeserializationError(dag_id, f"Dag {dag_id!r} has an invalid timetable: {e}") from e
+        # EventTriggeredTimetable.validate checks its subscriptions itself. A plugin timetable that
+        # sets event_triggered need not, and its subscriptions are stored and matched all the same.
+        if timetable.event_triggered:
+            for subscription in timetable.event_subscriptions:
+                try:
+                    subscription.validate()
+                except ValueError as e:
+                    raise DeserializationError(dag_id, f"Dag {dag_id!r} has an invalid timetable: {e}") from e
         if (limit := timetable.active_runs_limit) is not None and deserialized.max_active_runs > limit:
             raise DeserializationError(
                 dag_id,

@@ -797,6 +797,32 @@ class TestCreateEvent(TestEvents):
         assert response.json()["detail"] == f"The event {field} cannot be stored: {reason}"
         assert session.scalar(select(func.count()).select_from(Event)) == 0
 
+    @pytest.mark.parametrize(
+        ("field", "value", "place"),
+        [
+            pytest.param(
+                "payload",
+                {"checks": [{"output": {"__data__": "abc"}}]},
+                "payload.checks[0].output contains reserved serialization keys: __data__",
+                id="payload",
+            ),
+            pytest.param(
+                "keys",
+                {"__type": "dict", "__source": "x"},
+                "keys contains reserved serialization keys: __source, __type",
+                id="keys",
+            ),
+        ],
+    )
+    def test_should_respond_422_when_payload_or_keys_hold_a_reserved_serialization_key(
+        self, test_client, session, field, value, place
+    ):
+        response = test_client.post("/events", json={**self.body, field: value})
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == f"{place}. These keys are reserved for internal use."
+        assert session.scalar(select(func.count()).select_from(Event)) == 0
+
     def test_should_store_a_payload_at_the_limits_of_every_database(self, test_client, session):
         payload = json.loads('{"a":' * 99 + '{"lowest": -9223372036854775808}' + "}" * 99)
         payload["highest"] = 18446744073709551615

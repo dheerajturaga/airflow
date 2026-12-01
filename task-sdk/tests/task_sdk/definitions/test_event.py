@@ -22,6 +22,7 @@ import attrs
 import pytest
 
 from airflow.sdk import EventSubscription, FromRun
+from airflow.sdk._shared.serialization import FORBIDDEN_XCOM_KEYS
 from airflow.sdk.definitions.context import KNOWN_CONTEXT_KEYS, Context
 
 
@@ -171,6 +172,60 @@ class TestEventSubscription:
     def test_rejects_invalid_arguments(self, kwargs, message):
         with pytest.raises(ValueError, match=re.escape(message)):
             EventSubscription(**{"source": "github", "type": "pull_request.labeled", **kwargs})
+
+    @pytest.mark.parametrize("name", sorted(FORBIDDEN_XCOM_KEYS))
+    def test_rejects_a_conf_name_that_no_run_conf_can_hold(self, name):
+        message = (
+            f"EventSubscription conf contains reserved serialization keys: {name}. "
+            "These keys are reserved for internal use."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            EventSubscription(
+                source="github",
+                type="pull_request.labeled",
+                conf={"pr_number": "pull_request.number", name: "pull_request.head"},
+            )
+
+    @pytest.mark.parametrize(
+        ("match", "names"),
+        [
+            *(
+                pytest.param({"repo": "apache/airflow", name: FromRun("kind")}, name, id=name)
+                for name in sorted(FORBIDDEN_XCOM_KEYS)
+            ),
+            pytest.param({"__var": "x", "repo": "apache/airflow", "__type": "y"}, "__type, __var", id="two"),
+        ],
+    )
+    def test_rejects_a_match_key_that_no_event_can_carry(self, match, names):
+        message = (
+            f"EventSubscription match contains reserved serialization keys: {names}. "
+            "These keys are reserved for internal use, so no event can carry them."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            EventSubscription(source="github", type="pull_request.labeled", match=match)
+
+    @pytest.mark.parametrize(
+        ("path", "names"),
+        [
+            *(
+                pytest.param(f"pull_request.{name}.sha", name, id=name)
+                for name in sorted(FORBIDDEN_XCOM_KEYS)
+            ),
+            pytest.param("__type", "__type", id="only_segment"),
+            pytest.param("__var.head.__type", "__type, __var", id="first_and_last_segment"),
+        ],
+    )
+    def test_rejects_a_conf_path_through_a_name_that_no_payload_can_hold(self, path, names):
+        message = (
+            f"EventSubscription conf value for 'sha' reads reserved serialization keys: {names}. "
+            "These keys are reserved for internal use, so no event payload can hold them."
+        )
+        with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+            EventSubscription(
+                source="github",
+                type="pull_request.labeled",
+                conf={"pr_number": "pull_request.number", "sha": path},
+            )
 
     def test_accepts_source_and_type_as_long_as_their_columns(self):
         subscription = EventSubscription(source="s" * 250, type="t" * 250)

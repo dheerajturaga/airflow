@@ -24,6 +24,7 @@ from airflow.api_fastapi.core_api.datamodels.common import (
     BulkBody,
     BulkCreateAction,
     MaybeAssetExpression,
+    find_reserved_keys,
 )
 from airflow.api_fastapi.core_api.datamodels.variables import VariableBody
 
@@ -173,3 +174,40 @@ def test_bulk_action_discriminator_reports_invalid_actions_as_validation_errors(
     (error,) = exc_info.value.errors()
     assert error["loc"] == ("actions", 0)
     assert error["msg"] == "Each entry needs an 'action' of 'create', 'delete', 'update'"
+
+
+class _RecordingName(str):
+    """A member name that records when it is formatted into a path."""
+
+    formatted: list[str]
+
+    def __new__(cls, text: str, formatted: list[str]):
+        name = super().__new__(cls, text)
+        name.formatted = formatted
+        return name
+
+    def __format__(self, format_spec: str) -> str:
+        self.formatted.append(str(self))
+        return super().__format__(format_spec)
+
+
+@pytest.mark.parametrize(
+    ("leaf", "expected", "expected_formatted"),
+    [
+        pytest.param({"plain": 1}, None, [], id="no_reserved_key"),
+        pytest.param({"__type": 1}, ("value.a[1].b", ["__type"]), ["b", "a"], id="reserved_key"),
+    ],
+)
+def test_find_reserved_keys_formats_only_the_path_it_returns(leaf, expected, expected_formatted):
+    """
+    The path of a member that is only visited must not be formatted: with long names above a long
+    list that costs the length of the path once per list item, seconds for a value of one MiB.
+    """
+    formatted: list[str] = []
+    value = {
+        _RecordingName("skipped", formatted): [0, {"plain": 1}],
+        _RecordingName("a", formatted): [0, {_RecordingName("b", formatted): leaf}],
+    }
+
+    assert find_reserved_keys(value) == expected
+    assert formatted == expected_formatted

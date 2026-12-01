@@ -27,6 +27,15 @@ import { BaseWrapper } from "src/utils/Wrapper";
 
 import { Schedule } from "./Schedule";
 
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    i18n: { language: "en" },
+    // eslint-disable-next-line id-length
+    t: (key: string, options?: { count?: number }) =>
+      options?.count === undefined ? key : `${key}:${options.count}`,
+  }),
+}));
+
 describe("Schedule", () => {
   it("renders the timetable description tooltip outside the cell, so the cell's nowrap does not apply", async () => {
     vi.useFakeTimers();
@@ -105,6 +114,36 @@ describe("Schedule", () => {
     );
     expect(tooltip).toHaveTextContent("github / pull_request.reopened");
     expect(tooltip).not.toHaveTextContent("check_suite.completed");
+    expect(tooltip).not.toHaveTextContent("limitedList");
     expect(requests).toEqual(["deploy_preview"]);
+  });
+
+  it("says how many subscriptions the tooltip leaves out when the Dag has more than one page of them", async () => {
+    server.use(
+      http.get("/api/v2/dags/:dagId/eventSubscriptions", () =>
+        HttpResponse.json({ event_subscriptions: eventSubscriptions, total_entries: 60 }),
+      ),
+    );
+    render(
+      <Schedule
+        assetExpression={undefined}
+        dagId="deploy_preview"
+        timetableDescription="Triggered by events"
+        timetablePartitioned={false}
+        timetableSummary="Event"
+      />,
+      { wrapper: BaseWrapper },
+    );
+    const trigger = screen.getByText("Event");
+
+    fireEvent.focus(trigger);
+    fireEvent.pointerEnter(trigger);
+
+    const tooltip = await screen.findByRole("tooltip", undefined, { timeout: 5000 });
+
+    await waitFor(() => expect(tooltip).toHaveTextContent("github / pull_request.reopened"), {
+      timeout: 5000,
+    });
+    expect(tooltip).toHaveTextContent("limitedList:58");
   });
 });
