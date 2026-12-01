@@ -68,6 +68,7 @@ from airflow.sdk import (
     Asset,
     AssetAlias,
     BaseHook,
+    EventSubscription,
     TaskGroup,
     TriggerRule,
     WeightRule,
@@ -83,10 +84,14 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions.deadline import AsyncCallback, DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.operator_resources import Resources
 from airflow.sdk.definitions.param import Param, ParamsDict
+from airflow.sdk.definitions.timetables.event_subscription import (
+    EventTriggeredTimetable as SdkEventTriggeredTimetable,
+)
 from airflow.security import permissions
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
+from airflow.serialization.definitions.event import SerializedEventSubscription
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.notset import NOTSET
 from airflow.serialization.definitions.operatorlink import XComOperatorLink
@@ -110,6 +115,7 @@ from airflow.task.priority_strategy import (
     validate_and_load_priority_weight_strategy,
 )
 from airflow.ti_deps.deps.ready_to_reschedule import ReadyToRescheduleDep
+from airflow.timetables.event_subscription import EventTriggeredTimetable
 from airflow.timetables.simple import NullTimetable, OnceTimetable, PartitionedAtRuntime
 from airflow.timetables.trigger import CronPartitionTimetable
 from airflow.triggers.base import StartTriggerArgs
@@ -4519,6 +4525,110 @@ def test_dag_allowed_run_types_serialization(allowed_types, expected_serialized,
     assert deserialized_dag.allowed_run_types == expected_deserialized
 
 
+EVENT_SUBSCRIPTIONS = [
+    EventSubscription(
+        source="github",
+        type="pull_request.labeled",
+        match={"repo": "apache/airflow", "label": "preview"},
+        conf={"pr_number": "pull_request.number", "sha": "pull_request.head.sha"},
+    ),
+    EventSubscription(source="github", type="pull_request.synchronize", match={"repo": "apache/airflow"}),
+]
+SERIALIZED_EVENT_SUBSCRIPTIONS = [
+    {
+        "__type": "event_subscription",
+        "source": "github",
+        "type": "pull_request.labeled",
+        "match": {"repo": "apache/airflow", "label": "preview"},
+        "conf": {"pr_number": "pull_request.number", "sha": "pull_request.head.sha"},
+    },
+    {
+        "__type": "event_subscription",
+        "source": "github",
+        "type": "pull_request.synchronize",
+        "match": {"repo": "apache/airflow"},
+        "conf": {},
+    },
+]
+DECODED_EVENT_SUBSCRIPTIONS = [
+    SerializedEventSubscription(
+        source="github",
+        type="pull_request.labeled",
+        match={"repo": "apache/airflow", "label": "preview"},
+        conf={"pr_number": "pull_request.number", "sha": "pull_request.head.sha"},
+    ),
+    SerializedEventSubscription(
+        source="github", type="pull_request.synchronize", match={"repo": "apache/airflow"}, conf={}
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("schedule", "expected_serialized", "expected_decoded"),
+    [
+        pytest.param(
+            EVENT_SUBSCRIPTIONS[0],
+            SERIALIZED_EVENT_SUBSCRIPTIONS[:1],
+            DECODED_EVENT_SUBSCRIPTIONS[:1],
+            id="single_subscription",
+        ),
+        pytest.param(
+            EVENT_SUBSCRIPTIONS,
+            SERIALIZED_EVENT_SUBSCRIPTIONS,
+            DECODED_EVENT_SUBSCRIPTIONS,
+            id="subscription_list",
+        ),
+        pytest.param(
+            SdkEventTriggeredTimetable(EVENT_SUBSCRIPTIONS),
+            SERIALIZED_EVENT_SUBSCRIPTIONS,
+            DECODED_EVENT_SUBSCRIPTIONS,
+            id="sdk_timetable",
+        ),
+    ],
+)
+def test_dag_event_subscription_schedule_round_trip(schedule, expected_serialized, expected_decoded):
+    dag = DAG(dag_id="test_event_schedule", start_date=datetime(2023, 1, 1), schedule=schedule)
+
+    serialized = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(serialized)
+    assert serialized["dag"]["timetable"] == {
+        "__type": "airflow.timetables.event_subscription.EventTriggeredTimetable",
+        "__var": {"event_subscriptions": expected_serialized},
+    }
+
+    deserialized = DagSerialization.from_json(DagSerialization.to_json(dag))
+    assert isinstance(deserialized.timetable, EventTriggeredTimetable)
+    assert deserialized.timetable.event_triggered is True
+    assert deserialized.timetable.asset_triggered is False
+    assert deserialized.timetable.summary == "Event"
+    assert deserialized.timetable.event_subscriptions == expected_decoded
+    assert deserialized.timetable == dag.timetable
+    assert DagSerialization.validate_serialized_dag(serialized).timetable.event_triggered is True
+
+
+def test_lazy_deserialized_dag_event_subscriptions():
+    dag = DAG(dag_id="test_event_schedule", start_date=datetime(2023, 1, 1), schedule=EVENT_SUBSCRIPTIONS)
+
+    lazy_dag = LazyDeserializedDAG.from_dag(dag)
+
+    assert lazy_dag.event_subscriptions == DECODED_EVENT_SUBSCRIPTIONS
+    assert lazy_dag.timetable.event_triggered is True
+
+
+@pytest.mark.parametrize(
+    "schedule",
+    [
+        pytest.param(None, id="unscheduled"),
+        pytest.param("@daily", id="cron"),
+        pytest.param([Asset("event_free_asset")], id="assets"),
+    ],
+)
+def test_lazy_deserialized_dag_event_subscriptions_empty_without_event_schedule(schedule):
+    dag = DAG(dag_id="test_not_event_schedule", start_date=datetime(2023, 1, 1), schedule=schedule)
+
+    assert LazyDeserializedDAG.from_dag(dag).event_subscriptions == []
+
+
 def dummy_callback():
     pass
 
@@ -5358,6 +5468,66 @@ class TestValidateSerializedDag:
         }
 
         error = "Dag 'checked_dag' has an invalid timetable: [0 25 * * *] is not acceptable, out of range"
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            pytest.param(
+                {"source": "x" * 251},
+                "Event subscription source must be 1 to 250 printable ASCII characters without spaces",
+                id="source-too-long",
+            ),
+            pytest.param(
+                {"source": 5},
+                "Event subscription source must be 1 to 250 printable ASCII characters without spaces",
+                id="source-not-a-string",
+            ),
+            pytest.param(
+                {"source": ""},
+                "Event subscription source must be 1 to 250 printable ASCII characters without spaces",
+                id="source-empty",
+            ),
+            pytest.param(
+                {"type": "a b\x00"},
+                "Event subscription type must be 1 to 250 printable ASCII characters without spaces",
+                id="type-with-space-and-nul",
+            ),
+            pytest.param(
+                {"type": "\U0001f600"},
+                "Event subscription type must be 1 to 250 printable ASCII characters without spaces",
+                id="type-outside-ascii",
+            ),
+            pytest.param(
+                {"match": {"": "apache/airflow"}},
+                "Event subscription match keys must be non-empty strings",
+                id="match-empty-key",
+            ),
+            pytest.param(
+                {"conf": {"": "pull_request.number"}},
+                "Event subscription conf keys must be non-empty strings",
+                id="conf-empty-name",
+            ),
+            pytest.param(
+                {"conf": {"pr_number": 1}},
+                "Event subscription conf value for 'pr_number' must be a non-empty string",
+                id="conf-path-not-a-string",
+            ),
+            pytest.param(
+                {"conf": {"pr_number": ""}},
+                "Event subscription conf value for 'pr_number' must be a non-empty string",
+                id="conf-path-empty",
+            ),
+        ],
+    )
+    def test_rejects_an_event_subscription_the_sdk_would_not_build(self, change, reason):
+        with DAG(dag_id="checked_dag", schedule=EventSubscription(source="github", type="push")) as dag:
+            BaseOperator(task_id="extract")
+        data = DagSerialization.to_dict(dag)
+        data["dag"]["timetable"]["__var"]["event_subscriptions"][0].update(change)
+
+        error = f"Dag 'checked_dag' has an invalid timetable: {reason}"
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
             DagSerialization.validate_serialized_dag(data)
 

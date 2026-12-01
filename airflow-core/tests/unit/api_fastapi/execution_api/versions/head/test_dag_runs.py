@@ -493,6 +493,7 @@ class TestDagRunDetail:
             "clear_number": 0,
             "conf": {},
             "consumed_asset_events": [],
+            "triggering_events": [],
             "dag_id": "test_dag_id",
             "data_interval_end": None,
             "data_interval_start": None,

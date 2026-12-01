@@ -43,6 +43,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 from airflow._shared.timezones import timezone
 from airflow.configuration import conf as airflow_conf
 from airflow.models.base import Base, StringID
+from airflow.models.event import EventSubscriptionModel
 from airflow.utils.session import NEW_SESSION, provide_session
 from airflow.utils.sqlalchemy import UtcDateTime, get_dialect_name
 
@@ -94,6 +95,7 @@ def remove_references_to_deleted_dags(session: Session):
         DagScheduleAssetUriReference,
         DagScheduleAssetAliasReference,
         TaskOutletAssetReference,
+        EventSubscriptionModel,
     ]
 
     # The queries need to be done in separate steps, because in the case of multiple

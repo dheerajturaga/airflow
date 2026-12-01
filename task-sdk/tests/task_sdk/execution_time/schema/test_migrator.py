@@ -58,6 +58,7 @@ from airflow.sdk.api.datamodels._generated import (
     DagRun,
     DagRunState,
     DagRunType,
+    EventDagRunReference,
     LoopContext,
     PreviousTIResponse,
     TaskInstance,
@@ -65,12 +66,14 @@ from airflow.sdk.api.datamodels._generated import (
 )
 from airflow.sdk.exceptions import ErrorType
 from airflow.sdk.execution_time.comms import (
+    DagRunResult,
     DeferTask,
     ErrorResponse,
     GetXCom,
     GetXComCount,
     GetXComSequenceItem,
     GetXComSequenceSlice,
+    PreviousDagRunResult,
     PreviousTIResult,
     PutVariable,
     StartupDetails,
@@ -777,3 +780,105 @@ class TestRealBundleFirstTaskRescheduleStartDate:
     def test_head_version_keeps_field(self, real_migrator, startup_details):
         out = real_migrator.downgrade(startup_details, "2026-10-30")
         assert out.ti_context.first_task_reschedule_start_date == self.FIRST_RESCHEDULE
+
+
+_EVENT_RECEIVED_AT = datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.UTC)
+_TRIGGERING_EVENT = EventDagRunReference(
+    id=7,
+    source="github",
+    type="pull_request.labeled",
+    keys={"repo": "apache/airflow"},
+    payload={"pull_request": {"number": 42}},
+    occurred_at=None,
+    received_at=_EVENT_RECEIVED_AT,
+)
+
+
+def _build_startup_details(dag_run: DagRun) -> StartupDetails:
+    return StartupDetails(
+        ti=TaskInstance(
+            id=uuid.uuid4(),
+            task_id="deploy",
+            dag_id="d",
+            run_id="r",
+            try_number=1,
+            dag_version_id=uuid.uuid4(),
+        ),
+        dag_rel_path="d.py",
+        bundle_info=BundleInfo(name="b", version=None),
+        start_date=_EVENT_RECEIVED_AT,
+        ti_context=TIRunContext(dag_run=dag_run, max_tries=1),
+        sentry_integration="",
+    )
+
+
+class TestRealBundleTriggeringEvents:
+    """
+    Drive the *real* supervisor bundle through the ``triggering_events`` migration.
+
+    ``DagRun`` forbids unknown fields, so a runtime pinned to an older version gets a Dag run only
+    if the field is taken out of every body that carries one, whatever started the run. A run an
+    event started is shown to such a runtime as a manual one.
+    """
+
+    @pytest.fixture
+    def real_migrator(self) -> SchemaVersionMigrator:
+        return get_schema_version_migrator()
+
+    @pytest.mark.parametrize(
+        ("make_message", "dag_run_path"),
+        [
+            pytest.param(_build_startup_details, ("ti_context", "dag_run"), id="StartupDetails"),
+            pytest.param(DagRunResult.from_api_response, (), id="DagRunResult"),
+            pytest.param(
+                lambda dag_run: PreviousDagRunResult(dag_run=dag_run), ("dag_run",), id="PreviousDagRunResult"
+            ),
+        ],
+    )
+    @pytest.mark.parametrize(
+        ("run_type", "triggering_events"),
+        [
+            pytest.param(DagRunType.EVENT_TRIGGERED, [_TRIGGERING_EVENT], id="event-triggered"),
+            pytest.param(DagRunType.MANUAL, None, id="manual"),
+        ],
+    )
+    @pytest.mark.parametrize("version", ["2026-06-16", "2026-10-30", "2027-02-28"])
+    def test_dag_run_follows_supervisor_version(
+        self, real_migrator, make_message, dag_run_path, run_type, triggering_events, version
+    ):
+        message = make_message(
+            DagRun(
+                dag_id="d",
+                run_id="r",
+                logical_date=None,
+                data_interval_start=None,
+                data_interval_end=None,
+                start_date=_EVENT_RECEIVED_AT,
+                end_date=None,
+                run_type=run_type,
+                state=DagRunState.RUNNING,
+                run_after=_EVENT_RECEIVED_AT,
+                consumed_asset_events=[],
+                triggering_events=triggering_events,
+                partition_key=None,
+            )
+        )
+
+        dag_run = real_migrator.downgrade(message, version).model_dump(mode="json")
+        for key in dag_run_path:
+            dag_run = dag_run[key]
+
+        if version == "2027-02-28":
+            assert dag_run["run_type"] == run_type.value
+            assert dag_run["triggering_events"] == (
+                None if triggering_events is None else [_TRIGGERING_EVENT.model_dump(mode="json")]
+            )
+        else:
+            assert dag_run["run_type"] == "manual"
+            assert "triggering_events" not in dag_run
+
+    @pytest.mark.parametrize("version", ["2026-10-30", "2027-02-28"])
+    def test_previous_dag_run_may_be_missing(self, real_migrator, version):
+        out = real_migrator.downgrade(PreviousDagRunResult(dag_run=None), version)
+
+        assert out.dag_run is None

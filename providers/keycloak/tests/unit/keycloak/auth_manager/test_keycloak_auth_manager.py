@@ -21,9 +21,10 @@ import dataclasses
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, Mock, create_autospec, patch
 
 import pytest
+import requests
 from jwt import InvalidTokenError
 from keycloak import KeycloakPostError
 
@@ -47,6 +48,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 if AIRFLOW_V_3_1_7_PLUS:
@@ -58,6 +60,11 @@ if AIRFLOW_V_3_2_PLUS:
     from airflow.api_fastapi.auth.managers.models.resource_details import TeamDetails
 else:
     TeamDetails = None  # type: ignore[assignment,misc]
+
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.api_fastapi.auth.managers.models.resource_details import EventDetails
+else:
+    EventDetails = None  # type: ignore[assignment,misc]
 from airflow.api_fastapi.auth.managers.base_auth_manager import BaseAuthManager
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.exceptions import AirflowProviderDeprecationWarning
@@ -536,6 +543,18 @@ class TestKeycloakAuthManager:
                 {RESOURCE_ID_ATTRIBUTE_NAME: "test"},
             ],
             ["is_authorized_asset_alias", "GET", None, "AssetAlias#LIST", {}],
+            ["is_authorized_event", "GET", None, "Event#LIST", {}],
+            ["is_authorized_event", "POST", None, "Event#POST", {}],
+            pytest.param(
+                "is_authorized_event",
+                "GET",
+                EventDetails(source="github") if AIRFLOW_V_3_5_PLUS else None,
+                "Event#GET",
+                {RESOURCE_ID_ATTRIBUTE_NAME: "github"},
+                marks=pytest.mark.skipif(
+                    not AIRFLOW_V_3_5_PLUS, reason="EventDetails not available before Airflow 3.5.0"
+                ),
+            ),
             [
                 "is_authorized_variable",
                 "PUT",
@@ -632,6 +651,7 @@ class TestKeycloakAuthManager:
             "is_authorized_backfill",
             "is_authorized_asset",
             "is_authorized_asset_alias",
+            "is_authorized_event",
             "is_authorized_variable",
             "is_authorized_pool",
             "is_authorized_team",
@@ -690,6 +710,7 @@ class TestKeycloakAuthManager:
             "is_authorized_backfill",
             "is_authorized_asset",
             "is_authorized_asset_alias",
+            "is_authorized_event",
             "is_authorized_variable",
             "is_authorized_pool",
             "is_authorized_team",
@@ -1098,6 +1119,21 @@ class TestKeycloakAuthManager:
 
         assert result is False
         assert "Keycloak authorization resource is missing; denying access" in caplog.text
+
+    @pytest.mark.parametrize("method", ["GET", "POST"])
+    @patch("airflow.providers.keycloak.auth_manager.keycloak_auth_manager.log", autospec=True)
+    def test_is_authorized_event_missing_event_resource(self, mock_log, method, auth_manager, user):
+        resp = Mock(
+            spec=requests.Response,
+            status_code=400,
+            text='{"error": "invalid_resource", "error_description": "Resource with id [Event] does not exist."}',
+        )
+        auth_manager.http_session.post = create_autospec(auth_manager.http_session.post, return_value=resp)
+
+        assert auth_manager.is_authorized_event(method=method, user=user) is False
+        mock_log.warning.assert_called_once_with(
+            "Keycloak authorization resource is missing; denying access. Response: %s", resp.text
+        )
 
     @pytest.mark.parametrize(
         ("status_code", "expected"),

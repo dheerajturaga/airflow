@@ -64,6 +64,12 @@ const links: Array<BrowseLink> = [
     titles: ["Deadlines"],
   },
   {
+    // "/events" is the audit log's route.
+    href: "/external_events",
+    key: "events",
+    titles: ["Events"],
+  },
+  {
     href: "/jobs",
     key: "jobs",
     titles: ["Jobs"],

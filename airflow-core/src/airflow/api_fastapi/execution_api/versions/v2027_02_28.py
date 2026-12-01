@@ -17,6 +17,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -25,12 +27,18 @@ from cadwyn import (
     convert_request_to_next_version_for,
     convert_response_to_previous_version_for,
     endpoint,
+    enum,
     schema,
 )
 
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIRunContext, TISuccessStatePayload
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    DagRun,
+    TIRunContext,
+    TISuccessStatePayload,
+)
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
+from airflow.utils.types import DagRunType
 
 
 class AddDagProcessorJobEndpoints(VersionChange):
@@ -134,3 +142,43 @@ class ResolveCallbackTokenTeam(VersionChangeWithSideEffects):
 
     description = __doc__
     instructions_to_migrate_to_previous_version = ()
+
+
+def _downgrade_event_triggered_dag_run(dag_run: dict[str, Any]) -> None:
+    dag_run.pop("triggering_events", None)
+    # Older clients validate run_type against their own DagRunType enum, which has no
+    # event_triggered member; a manual run is the closest thing they can represent.
+    if dag_run.get("run_type") == DagRunType.EVENT_TRIGGERED.value:
+        dag_run["run_type"] = DagRunType.MANUAL.value
+
+
+class AddTriggeringEventsToDagRun(VersionChange):
+    """Add ``triggering_events`` to the Dag run, and the ``event_triggered`` run type that carries them."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(DagRun).field("triggering_events").didnt_exist,
+        enum(DagRunType).didnt_have("EVENT_TRIGGERED"),
+    )
+
+    @convert_response_to_previous_version_for(TIRunContext)  # type: ignore[arg-type]
+    def downgrade_dag_run_in_run_context(response: ResponseInfo) -> None:
+        """Strip ``triggering_events`` and the new run type from the nested ``dag_run`` for older clients."""
+        dag_run = response.body.get("dag_run")
+        if isinstance(dag_run, dict):
+            _downgrade_event_triggered_dag_run(dag_run)
+
+    @convert_response_to_previous_version_for(DagRun)  # type: ignore[arg-type]
+    def downgrade_dag_run_response(response: ResponseInfo) -> None:
+        """Strip the same fields from responses returning a DagRun directly."""
+        if isinstance(response.body, dict):
+            _downgrade_event_triggered_dag_run(response.body)
+
+    # Schema-based converters are matched against the route's response model by identity, so a
+    # route annotated ``DagRun | None`` never matches ``DagRun`` and has to be addressed by path.
+    @convert_response_to_previous_version_for("/dag-runs/previous", ["GET"])  # type: ignore[arg-type]
+    def downgrade_previous_dag_run_response(response: ResponseInfo) -> None:
+        """Strip the same fields from the previous-run response, which may be null."""
+        if isinstance(response.body, dict):
+            _downgrade_event_triggered_dag_run(response.body)

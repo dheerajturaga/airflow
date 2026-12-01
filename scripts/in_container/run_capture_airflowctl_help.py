@@ -42,6 +42,7 @@ COMMANDS = [
     "connections",
     "dags",
     "dagrun",
+    "events",
     "jobs",
     "pools",
     "providers",

@@ -113,8 +113,39 @@ Asset Events
 - ``on_asset_created``
 - ``on_asset_alias_created``
 - ``on_asset_changed``
+- ``on_asset_event_emitted``
 
 Asset events occur when Asset management operations are run.
+
+``on_asset_event_emitted`` is called together with ``on_asset_changed`` when an asset event is recorded.
+``on_asset_changed`` receives the asset. ``on_asset_event_emitted`` receives the asset event: the asset, the
+``extra`` of the event, its partition key, and the Dag, task and run that produced it, if any.
+
+
+Events
+------
+
+- ``on_event_received``
+
+This hook is about :doc:`events </authoring-and-scheduling/events>`, the records of things that happened
+outside Airflow that producers send to ``POST /api/v2/events``. It is called once for every event that
+Airflow stores. A repeated delivery of an event that is already stored does not call it.
+
+The hook receives an ``airflow.listeners.types.Event`` with the ``id``, ``source``, ``type``, ``dedup_key``,
+``keys``, ``payload``, ``occurred_at`` and ``received_at`` of the event. It runs in the process that stores
+the event, which is the API server, while the request that sent the event is handled. A slow listener
+therefore delays the response to the producer.
+
+.. code-block:: python
+
+    from airflow.listeners import hookimpl
+
+
+    @hookimpl
+    def on_event_received(event):
+        print(f"Event {event.id}: {event.type} from {event.source}")
+
+|experimental|
 
 
 Dag Import Error Events
@@ -223,4 +254,8 @@ List of changes in the listener interfaces since 2.8.0 when they were introduced
 |                 | ``on_task_instance_success``               | ``task_instance`` object is now an instance of ``RuntimeTaskInstance`` when on worker and ``TaskInstance`` when on API server |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
 | 3.2.0           | ``on_task_instance_skipped``               | New listener method added to the interface                                                                                    |
++-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
+| 3.2.0           | ``on_asset_event_emitted``                 | New listener method added to the interface                                                                                    |
++-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+
+| 3.5.0           | ``on_event_received``                      | New listener method added to the interface                                                                                    |
 +-----------------+--------------------------------------------+-------------------------------------------------------------------------------------------------------------------------------+

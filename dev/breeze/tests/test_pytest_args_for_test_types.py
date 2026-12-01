@@ -167,6 +167,7 @@ def _find_all_integration_folders() -> list[str]:
                 "airflow-core/tests/unit/dag_processing",
                 "airflow-core/tests/unit/datasets",
                 "airflow-core/tests/unit/decorators",
+                "airflow-core/tests/unit/events",
                 "airflow-core/tests/unit/hooks",
                 "airflow-core/tests/unit/io",
                 "airflow-core/tests/unit/listeners",

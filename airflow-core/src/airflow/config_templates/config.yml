@@ -3643,6 +3643,74 @@ dag_processor:
       example: ~
       default: "warning"
 
+events:
+  description: |
+    Configuration for events: records of things that happened outside Airflow that Dags can
+    subscribe to. Events are stored through ``POST /api/v2/events`` and kept for a retention period.
+  options:
+    retention_days:
+      description: |
+        .. note:: |experimental|
+
+        Number of days an event is kept after Airflow received it. The scheduler deletes older
+        events in batches, and the rows that reference them in ``event_dag_run_queue`` and
+        ``dag_run_event`` go with them. Set to ``0`` or a negative value to turn the sweep off:
+        the scheduler then never deletes events, and ``airflow db clean`` can still clean the
+        ``event`` table on demand.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "30"
+    cleanup_interval:
+      description: |
+        .. note:: |experimental|
+
+        Number of seconds between two retention sweeps of the ``event`` table by the scheduler.
+        A sweep works for a few seconds at most, so that it does not hold up the scheduler loop;
+        while expired events are left, the next sweep starts after a few seconds instead of
+        after this interval. Set to ``0`` or a negative value to turn the sweep off, like
+        ``retention_days = 0`` does.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "3600.0"
+    cleanup_batch_size:
+      description: |
+        .. note:: |experimental|
+
+        Number of expired events deleted per batch during a retention sweep. Every batch is
+        committed on its own, so a large backlog never holds row locks for the whole sweep.
+        Must be greater than ``0``: ``0`` does not turn the sweep off, and while the sweep is on
+        the scheduler fails at startup with a configuration error for ``0`` or a negative value.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "1000"
+    max_payload_size:
+      description: |
+        .. note:: |experimental|
+
+        Maximum size in bytes of the ``payload`` of an event, measured on its compact JSON encoding
+        (UTF-8, no whitespace between tokens), so the limit does not depend on how the producer
+        formats its request. An event with a larger payload is not stored; ``POST /api/v2/events``
+        rejects it with ``413 Request Entity Too Large``.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "1048576"
+    max_events_per_minute_per_source:
+      description: |
+        .. note:: |experimental|
+
+        Maximum number of events an API server process accepts per minute for one ``source``.
+        Further requests are rejected with ``429 Too Many Requests`` and a ``Retry-After`` header
+        until the per-source budget refills. The limit applies per API server process, so the
+        effective limit grows with the number of API server replicas. Set to ``0`` to disable it.
+      version_added: 3.5.0
+      type: integer
+      example: ~
+      default: "600"
+
 state_store:
   description: |
     Configuration for task and asset state storage backend.

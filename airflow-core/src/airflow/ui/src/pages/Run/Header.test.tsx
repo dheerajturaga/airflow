@@ -21,9 +21,11 @@ import { render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type * as OpenapiQueries from "openapi/queries";
+import { DagRunService } from "openapi/requests/services.gen";
 import type { DAGRunResponse } from "openapi/requests/types.gen";
 
 import i18n from "src/i18n/config";
+import { triggeredRun } from "src/mocks/handlers/events";
 import { Wrapper } from "src/utils/Wrapper";
 
 import { Header } from "./Header";
@@ -112,5 +114,37 @@ describe("Header", () => {
     render(<Header dagRun={{ ...baseDagRun, team_name: "team-a" }} />, { wrapper: Wrapper });
 
     expect(screen.queryByText(i18n.t("common:dagDetails.team"))).not.toBeInTheDocument();
+  });
+
+  it("links a run that an event started to that event", async () => {
+    render(
+      <Header
+        dagRun={{
+          ...baseDagRun,
+          dag_id: triggeredRun.dag_id,
+          dag_run_id: triggeredRun.run_id,
+          run_type: "event_triggered",
+        }}
+      />,
+      { wrapper: Wrapper },
+    );
+
+    expect(
+      await screen.findByRole("link", { name: "github / pull_request.labeled" }, { timeout: 5000 }),
+    ).toHaveAttribute("href", "/external_events/1");
+    expect(screen.getByText(i18n.t("dagRun.triggeringEvent"))).toBeInTheDocument();
+    // The run type has an icon of its own, like every other run type.
+    expect(
+      screen.getByText(i18n.t("runTypes.event_triggered")).parentElement?.querySelector("svg"),
+    ).toBeInTheDocument();
+  });
+
+  it("does not ask for the triggering events of a run that no event started", () => {
+    const getTriggeringEvents = vi.spyOn(DagRunService, "getTriggeringEvents");
+
+    render(<Header dagRun={baseDagRun} />, { wrapper: Wrapper });
+
+    expect(getTriggeringEvents).not.toHaveBeenCalled();
+    expect(screen.queryByText(i18n.t("dagRun.triggeringEvent"))).not.toBeInTheDocument();
   });
 });

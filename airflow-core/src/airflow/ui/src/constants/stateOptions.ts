@@ -81,5 +81,6 @@ export const dagRunTypeOptions = createListCollection({
     { label: "common:runTypes.operator_triggered", value: "operator_triggered" },
     { label: "common:runTypes.asset_triggered", value: "asset_triggered" },
     { label: "common:runTypes.asset_materialization", value: "asset_materialization" },
+    { label: "common:runTypes.event_triggered", value: "event_triggered" },
   ],
 });

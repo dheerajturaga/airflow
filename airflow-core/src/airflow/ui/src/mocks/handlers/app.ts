@@ -30,6 +30,7 @@ const ALL_MENU_ITEMS: Array<MenuItem> = [
   "Dag Bundles",
   "Deadlines",
   "Docs",
+  "Events",
   "Jobs",
   "Plugins",
   "Pools",

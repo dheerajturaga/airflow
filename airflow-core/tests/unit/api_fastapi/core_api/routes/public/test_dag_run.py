@@ -33,7 +33,11 @@ from airflow import plugins_manager
 from airflow._shared.module_loading import qualname
 from airflow._shared.state import TaskScope
 from airflow._shared.timezones import timezone
-from airflow.api_fastapi.auth.managers.models.resource_details import DagAccessEntity, DagDetails
+from airflow.api_fastapi.auth.managers.models.resource_details import (
+    DagAccessEntity,
+    DagDetails,
+    EventDetails,
+)
 from airflow.api_fastapi.auth.managers.simple.user import SimpleAuthManagerUser
 from airflow.api_fastapi.common.dagbag import resolve_run_on_latest_version
 from airflow.api_fastapi.common.db.dag_runs import attach_dag_versions_to_runs
@@ -51,6 +55,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.event import Event
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import TaskInstance, clear_task_instances
@@ -74,6 +79,7 @@ from tests_common.test_utils.db import (
     clear_db_assets,
     clear_db_connections,
     clear_db_dags,
+    clear_db_events,
     clear_db_logs,
     clear_db_runs,
     clear_db_serialized_dags,
@@ -2374,6 +2380,144 @@ class TestGetDagRunAssetTriggerEvents:
         response = test_client.get(
             "/dags/invalid-id/dagRuns/invalid-run-id/upstreamAssetEvents",
         )
+        assert response.status_code == 404
+        assert (
+            response.json()["detail"]
+            == "The DagRun with dag_id: `invalid-id` and run_id: `invalid-run-id` was not found"
+        )
+
+
+class TestGetDagRunTriggeringEvents:
+    @pytest.fixture(autouse=True)
+    def clear_events(self):
+        clear_db_events()
+        yield
+        clear_db_events()
+
+    def _create_event_triggered_run(self, dag_maker, session) -> tuple[DagRun, list[Event]]:
+        events = [
+            Event(
+                source="github",
+                type="pull_request.labeled",
+                dedup_key=f"delivery-{index}",
+                keys={"repo": "apache/airflow", "pr_number": str(index)},
+                payload={"pull_request": {"number": index}},
+                occurred_at=START_DATE1,
+                received_at=START_DATE1 + timedelta(minutes=index),
+            )
+            for index in (1, 2)
+        ]
+        session.add_all(events)
+        with dag_maker(dag_id="TEST_DAG_ID", schedule=None, start_date=START_DATE1, session=session):
+            EmptyOperator(task_id="task")
+        dag_run = dag_maker.create_dagrun(
+            run_id="TEST_DAG_RUN_ID",
+            run_type=DagRunType.EVENT_TRIGGERED,
+            triggered_by=DagRunTriggeredByType.EVENT,
+            logical_date=None,
+            run_after=START_DATE1 + timedelta(minutes=2),
+        )
+        dag_run.triggering_events.extend(events)
+        session.commit()
+        return dag_run, events
+
+    def test_should_respond_200(self, test_client, dag_maker, session):
+        dag_run, events = self._create_event_triggered_run(dag_maker, session)
+        run_reference = {
+            "dag_id": "TEST_DAG_ID",
+            "run_id": "TEST_DAG_RUN_ID",
+            "state": "running",
+            "start_date": from_datetime_to_zulu_without_ms(dag_run.start_date),
+            "end_date": None,
+            "run_after": from_datetime_to_zulu_without_ms(dag_run.run_after),
+            "logical_date": None,
+        }
+
+        # 5 rather than 4: resolving the caller's readable Dags, to narrow the triggered runs to them.
+        with assert_queries_count(5):
+            response = test_client.get("/dags/TEST_DAG_ID/dagRuns/TEST_DAG_RUN_ID/triggeringEvents")
+
+        assert response.status_code == 200
+        assert response.json() == {
+            "events": [
+                {
+                    "id": event.id,
+                    "source": "github",
+                    "type": "pull_request.labeled",
+                    "dedup_key": event.dedup_key,
+                    "keys": event.keys,
+                    "payload": event.payload,
+                    "occurred_at": from_datetime_to_zulu_without_ms(START_DATE1),
+                    "received_at": from_datetime_to_zulu_without_ms(event.received_at),
+                    "triggered_dagruns": [run_reference],
+                }
+                for event in events
+            ],
+            "total_entries": 2,
+        }
+
+    def test_should_respond_200_empty_for_a_run_not_started_by_an_event(self, test_client):
+        response = test_client.get(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/triggeringEvents")
+
+        assert response.status_code == 200
+        assert response.json() == {"events": [], "total_entries": 0}
+
+    @pytest.mark.parametrize(
+        ("readable_dags", "expected_run_dags"),
+        [
+            pytest.param({DAG1_ID}, [DAG1_ID], id="only-the-dag-of-the-run"),
+            pytest.param({DAG1_ID, DAG2_ID}, [DAG1_ID, DAG2_ID], id="both-dags-readable"),
+            pytest.param(set(), [], id="no-readable-dags"),
+        ],
+    )
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.base_auth_manager.BaseAuthManager.get_authorized_dag_ids",
+        autospec=True,
+    )
+    def test_should_return_only_triggered_dagruns_of_readable_dags(
+        self, mock_get_authorized_dag_ids, test_client, session, readable_dags, expected_run_dags
+    ):
+        """An event can start runs of several Dags; reading one run does not expose the others."""
+        mock_get_authorized_dag_ids.return_value = readable_dags
+        event = Event(
+            source="github", type="pull_request.labeled", dedup_key="delivery-1", received_at=START_DATE1
+        )
+        for dag_id, run_id in ((DAG1_ID, DAG1_RUN1_ID), (DAG2_ID, DAG2_RUN1_ID)):
+            dag_run = session.scalar(select(DagRun).where(DagRun.dag_id == dag_id, DagRun.run_id == run_id))
+            dag_run.triggering_events.append(event)
+        session.commit()
+
+        response = test_client.get(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/triggeringEvents")
+
+        assert response.status_code == 200
+        (returned_event,) = response.json()["events"]
+        assert sorted(run["dag_id"] for run in returned_event["triggered_dagruns"]) == expected_run_dags
+
+    @mock.patch(
+        "airflow.api_fastapi.auth.managers.simple.simple_auth_manager.SimpleAuthManager.is_authorized_event",
+        autospec=True,
+    )
+    def test_should_respond_403_without_access_to_events(self, mock_is_authorized_event, test_client):
+        mock_is_authorized_event.return_value = False
+
+        response = test_client.get(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/triggeringEvents")
+
+        assert response.status_code == 403
+        mock_is_authorized_event.assert_called_once_with(
+            mock.ANY, method="GET", details=EventDetails(), user=mock.ANY
+        )
+
+    def test_should_respond_401(self, unauthenticated_test_client):
+        response = unauthenticated_test_client.get(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/triggeringEvents")
+        assert response.status_code == 401
+
+    def test_should_respond_403(self, unauthorized_test_client):
+        response = unauthorized_test_client.get(f"/dags/{DAG1_ID}/dagRuns/{DAG1_RUN1_ID}/triggeringEvents")
+        assert response.status_code == 403
+
+    def test_should_respond_404(self, test_client):
+        response = test_client.get("/dags/invalid-id/dagRuns/invalid-run-id/triggeringEvents")
+
         assert response.status_code == 404
         assert (
             response.json()["detail"]

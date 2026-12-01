@@ -53,7 +53,10 @@ from airflow._shared.observability.metrics.metrics_registry import MetricsRegist
 from airflow._shared.timezones import timezone
 from airflow.api.common.delete_dag import delete_dag
 from airflow.api_fastapi.auth.tokens import JWTGenerator
-from airflow.api_fastapi.execution_api.datamodels.taskinstance import TaskInstance as TIDataModel
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
+    EventDagRunReference,
+    TaskInstance as TIDataModel,
+)
 from airflow.assets.manager import AssetManager
 from airflow.callbacks.callback_requests import (
     DagCallbackRequest,
@@ -65,7 +68,7 @@ from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
 from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
-from airflow.exceptions import AirflowException, DeserializationError, TaskNotFound
+from airflow.exceptions import AirflowConfigException, AirflowException, DeserializationError, TaskNotFound
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.executor_constants import MOCK_EXECUTOR
 from airflow.executors.executor_loader import ExecutorLoader
@@ -76,6 +79,7 @@ from airflow.executors.workloads.types import TaskInstanceUuid
 from airflow.jobs.job import EXECUTOR_JOB_TYPE, Job, JobState, run_job
 from airflow.jobs.scheduler_job_runner import (
     CANDIDATE_BATCHES,
+    EVENT_CLEANUP_BACKLOG_DELAY,
     MAX_TI_REFILL_QUERIES_PER_LOOP,
     TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT,
     TI_METRIC_STATES,
@@ -111,6 +115,7 @@ from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
+from airflow.models.event import Event, EventDagRunQueue, dag_run_event_association_table
 from airflow.models.hitl import HITLDetail
 from airflow.models.log import Log, resolve_team_name
 from airflow.models.pool import Pool, PoolStats
@@ -148,6 +153,7 @@ from airflow.sdk import (
     AssetWatcher,
     CronPartitionTimetable,
     CronTriggerTimetable,
+    EventSubscription,
     FixedKeyMapper,
     HourWindow,
     IdentityMapper,
@@ -193,6 +199,7 @@ from tests_common.test_utils.db import (
     clear_db_dag_bundles,
     clear_db_dags,
     clear_db_deadline,
+    clear_db_events,
     clear_db_import_errors,
     clear_db_jobs,
     clear_db_logs,
@@ -389,6 +396,7 @@ def _clean_db():
     clear_db_import_errors()
     clear_db_jobs()
     clear_db_assets()
+    clear_db_events()
     clear_db_deadline()
     clear_db_callbacks()
     clear_db_triggers()
@@ -5739,6 +5747,81 @@ class TestSchedulerJob:
             mock.ANY, 60.0, self.job_runner._report_partition_cap_backlog, non_fatal=True
         )
 
+    @conf_vars({("events", "cleanup_interval"): "123"})
+    @mock.patch.object(EventScheduler, "enter", autospec=True)
+    def test_event_retention_sweep_runs_on_the_cleanup_interval(self, enter):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        enter.assert_any_call(
+            mock.ANY, 123.0, 1, self.job_runner._run_event_retention_sweep, (mock.ANY, 123.0)
+        )
+
+    @pytest.mark.parametrize(
+        ("option", "value"),
+        [
+            ("cleanup_interval", "0"),
+            ("cleanup_interval", "-1"),
+            ("retention_days", "0"),
+            ("retention_days", "-1"),
+        ],
+    )
+    @mock.patch.object(EventScheduler, "enter", autospec=True)
+    def test_event_retention_sweep_is_not_registered_when_turned_off(self, enter, option, value):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        with conf_vars({("events", option): value}):
+            self.job_runner._run_scheduler_loop()
+
+        assert self.job_runner._run_event_retention_sweep not in [
+            call.args[3] for call in enter.call_args_list
+        ]
+
+    @pytest.mark.parametrize("batch_size", ["0", "-1"])
+    def test_event_retention_sweep_requires_a_positive_batch_size(self, batch_size):
+        self.job_runner = SchedulerJobRunner(job=Job(), num_runs=1, executors=[MockExecutor(do_update=False)])
+
+        with (
+            conf_vars({("events", "cleanup_batch_size"): batch_size}),
+            pytest.raises(
+                AirflowConfigException, match=r"\[events\] cleanup_batch_size must be greater than 0"
+            ),
+        ):
+            self.job_runner._run_scheduler_loop()
+
+    @pytest.mark.parametrize(
+        ("interval", "sweep_side_effect", "expected_delay"),
+        [
+            pytest.param(3600.0, [False], 3600.0, id="nothing-left"),
+            pytest.param(3600.0, [True], EVENT_CLEANUP_BACKLOG_DELAY, id="backlog-left"),
+            pytest.param(1.5, [True], 1.5, id="backlog-left-short-interval"),
+            pytest.param(3600.0, RuntimeError("database is gone"), 3600.0, id="sweep-failed"),
+        ],
+    )
+    @mock.patch.object(SchedulerJobRunner, "_cleanup_expired_events", autospec=True)
+    def test_event_retention_sweep_schedules_the_next_sweep(
+        self, cleanup, interval, sweep_side_effect, expected_delay
+    ):
+        cleanup.side_effect = sweep_side_effect
+        self.job_runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+        timers = mock.create_autospec(EventScheduler, instance=True)
+
+        self.job_runner._run_event_retention_sweep(timers, interval)
+
+        cleanup.assert_called_once_with(self.job_runner)
+        timers.enter.assert_called_once_with(
+            expected_delay, 1, self.job_runner._run_event_retention_sweep, (timers, interval)
+        )
+
     def test_adopt_or_reset_orphaned_tasks(self, dag_maker, session):
         with dag_maker("test_execute_helper_reset_orphaned_tasks", session=session):
             op1 = EmptyOperator(task_id="op1")
@@ -9683,7 +9766,7 @@ class TestSchedulerJob:
         self.job_runner = SchedulerJobRunner(job=scheduler_job, executors=[MockExecutor(do_update=False)])
 
         assert session.scalar(select(func.count()).select_from(DagRun)) == 0
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         dag_models = query.all()
         self.job_runner._create_dag_runs(dag_models, session)
         dr = session.scalars(select(DagRun)).one()
@@ -9693,7 +9776,7 @@ class TestSchedulerJob:
         assert dag_maker.dag_model.next_dagrun == DEFAULT_DATE + timedelta(days=1)
         session.flush()
         # dags_needing_dagruns query should not return any value
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert len(query.all()) == 0
         self.job_runner._create_dag_runs(dag_models, session)
         assert session.scalar(select(func.count()).select_from(DagRun)) == 1
@@ -9710,7 +9793,7 @@ class TestSchedulerJob:
         # check that next_dagrun is set properly by Schedulerjob._update_dag_next_dagruns
         self.job_runner._schedule_dag_run(dr, session)
         session.flush()
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         assert len(query.all()) == 1
         # assert next_dagrun has been updated correctly
         assert dag_maker.dag_model.next_dagrun == DEFAULT_DATE + timedelta(days=1)
@@ -9751,7 +9834,7 @@ class TestSchedulerJob:
         scheduler_job = Job()
         self.job_runner = SchedulerJobRunner(job=scheduler_job, executors=[self.null_exec])
 
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
         query.all()
         for _ in range(3):
             self.job_runner._do_scheduling(session)
@@ -14548,7 +14631,7 @@ def test_dags_needing_dagruns_routes_custom_timetable_by_behavior(
     )
     mock_get_latest_serialized_dags.return_value = [serialized_dag]
 
-    query, triggered_date_by_dag = DagModel.dags_needing_dagruns(session)
+    query, triggered_date_by_dag, _ = DagModel.dags_needing_dagruns(session)
 
     # Both behaviors keep the Dag selected for run creation; only asset-triggered
     # timetables land in the asset-triggered bucket (gated Dags take the normal
@@ -15299,7 +15382,7 @@ def test_dags_needing_dagruns_asset_and_time_missing_assets_do_not_starve_time_d
     session.flush()
 
     with mock.patch.object(DagModel, "NUM_DAGS_PER_DAGRUN_QUERY", 1):
-        query, _ = DagModel.dags_needing_dagruns(session)
+        query, _, _ = DagModel.dags_needing_dagruns(session)
 
     # The gated Dag has no queued assets, so it must not occupy the (mocked to 1)
     # query limit slot even though its slot sorts first; the time Dag gets it.
@@ -15326,9 +15409,9 @@ class TestSchedulerJobQueriesCount:
     @pytest.mark.parametrize(
         ("expected_query_count", "dag_count", "task_count"),
         [
-            (22, 1, 1),  # One DAG with one task per DAG file.
-            (22, 1, 5),  # One DAG with five tasks per DAG file.
-            (148, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
+            (23, 1, 1),  # One DAG with one task per DAG file.
+            (23, 1, 5),  # One DAG with five tasks per DAG file.
+            (149, 10, 10),  # 10 DAGs with 10 tasks per DAG file.
         ],
     )
     def test_execute_queries_count_with_harvested_dags(
@@ -15394,35 +15477,35 @@ class TestSchedulerJobQueriesCount:
         ("expected_query_counts", "dag_count", "task_count", "start_ago", "schedule", "shape"),
         [
             # One DAG with one task per DAG file.
-            ([10, 10, 10, 10], 1, 1, "1d", "None", "no_structure"),
-            ([10, 10, 10, 10], 1, 1, "1d", "None", "linear"),
-            ([24, 14, 14, 14], 1, 1, "1d", "@once", "no_structure"),
-            ([24, 14, 14, 14], 1, 1, "1d", "@once", "linear"),
-            ([24, 26, 29, 32], 1, 1, "1d", "30m", "no_structure"),
-            ([24, 26, 29, 32], 1, 1, "1d", "30m", "linear"),
-            ([24, 26, 29, 32], 1, 1, "1d", "30m", "binary_tree"),
-            ([24, 26, 29, 32], 1, 1, "1d", "30m", "star"),
-            ([24, 26, 29, 32], 1, 1, "1d", "30m", "grid"),
+            ([11, 11, 11, 11], 1, 1, "1d", "None", "no_structure"),
+            ([11, 11, 11, 11], 1, 1, "1d", "None", "linear"),
+            ([25, 15, 15, 15], 1, 1, "1d", "@once", "no_structure"),
+            ([25, 15, 15, 15], 1, 1, "1d", "@once", "linear"),
+            ([25, 27, 30, 33], 1, 1, "1d", "30m", "no_structure"),
+            ([25, 27, 30, 33], 1, 1, "1d", "30m", "linear"),
+            ([25, 27, 30, 33], 1, 1, "1d", "30m", "binary_tree"),
+            ([25, 27, 30, 33], 1, 1, "1d", "30m", "star"),
+            ([25, 27, 30, 33], 1, 1, "1d", "30m", "grid"),
             # One DAG with five tasks per DAG file.
-            ([10, 10, 10, 10], 1, 5, "1d", "None", "no_structure"),
-            ([10, 10, 10, 10], 1, 5, "1d", "None", "linear"),
-            ([24, 14, 14, 14], 1, 5, "1d", "@once", "no_structure"),
-            ([25, 15, 15, 15], 1, 5, "1d", "@once", "linear"),
-            ([24, 26, 29, 32], 1, 5, "1d", "30m", "no_structure"),
-            ([25, 28, 32, 36], 1, 5, "1d", "30m", "linear"),
-            ([25, 28, 32, 36], 1, 5, "1d", "30m", "binary_tree"),
-            ([25, 28, 32, 36], 1, 5, "1d", "30m", "star"),
-            ([25, 28, 32, 36], 1, 5, "1d", "30m", "grid"),
+            ([11, 11, 11, 11], 1, 5, "1d", "None", "no_structure"),
+            ([11, 11, 11, 11], 1, 5, "1d", "None", "linear"),
+            ([25, 15, 15, 15], 1, 5, "1d", "@once", "no_structure"),
+            ([26, 16, 16, 16], 1, 5, "1d", "@once", "linear"),
+            ([25, 27, 30, 33], 1, 5, "1d", "30m", "no_structure"),
+            ([26, 29, 33, 37], 1, 5, "1d", "30m", "linear"),
+            ([26, 29, 33, 37], 1, 5, "1d", "30m", "binary_tree"),
+            ([26, 29, 33, 37], 1, 5, "1d", "30m", "star"),
+            ([26, 29, 33, 37], 1, 5, "1d", "30m", "grid"),
             # 10 DAGs with 10 tasks per DAG file.
-            ([10, 10, 10, 10], 10, 10, "1d", "None", "no_structure"),
-            ([10, 10, 10, 10], 10, 10, "1d", "None", "linear"),
-            ([229, 80, 79, 79], 10, 10, "1d", "@once", "no_structure"),
-            ([239, 95, 95, 95], 10, 10, "1d", "@once", "linear"),
-            ([217, 119, 119, 119], 10, 10, "1d", "30m", "no_structure"),
-            ([2227, 145, 145, 145], 10, 10, "1d", "30m", "linear"),
-            ([227, 139, 139, 139], 10, 10, "1d", "30m", "binary_tree"),
-            ([227, 139, 139, 139], 10, 10, "1d", "30m", "star"),
-            ([227, 259, 259, 259], 10, 10, "1d", "30m", "grid"),
+            ([11, 11, 11, 11], 10, 10, "1d", "None", "no_structure"),
+            ([11, 11, 11, 11], 10, 10, "1d", "None", "linear"),
+            ([230, 81, 80, 80], 10, 10, "1d", "@once", "no_structure"),
+            ([240, 96, 96, 96], 10, 10, "1d", "@once", "linear"),
+            ([218, 120, 120, 120], 10, 10, "1d", "30m", "no_structure"),
+            ([2228, 146, 146, 146], 10, 10, "1d", "30m", "linear"),
+            ([228, 140, 140, 140], 10, 10, "1d", "30m", "binary_tree"),
+            ([228, 140, 140, 140], 10, 10, "1d", "30m", "star"),
+            ([228, 260, 260, 260], 10, 10, "1d", "30m", "grid"),
         ],
     )
     def test_process_dags_queries_count(
@@ -16145,7 +16228,7 @@ def test_unbatched_asset_runs_drain_backlog_within_limits(
         for run in runs:
             run.state = DagRunState.SUCCESS
         session.flush()
-        query, triggered_dates = DagModel.dags_needing_dagruns(session=session)
+        query, triggered_dates, _ = DagModel.dags_needing_dagruns(session=session)
         runner._create_dag_runs_asset_triggered(
             dag_models=[model for model in query.all() if model.dag_id in triggered_dates], session=session
         )
@@ -16206,7 +16289,7 @@ def test_unbatched_catchup_backlog_drains_with_multi_asset_condition(dag_maker, 
 
     runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
     for _ in range(4):
-        query, triggered_dates = DagModel.dags_needing_dagruns(session=session)
+        query, triggered_dates, _ = DagModel.dags_needing_dagruns(session=session)
         runner._create_dag_runs_asset_triggered(
             dag_models=[model for model in query.all() if model.dag_id in triggered_dates], session=session
         )
@@ -16248,7 +16331,7 @@ def test_asset_runs_share_creation_budget(dag_maker, session, batch_first_dag):
         for event in events
     )
     session.flush()
-    query, triggered_dates = DagModel.dags_needing_dagruns(session=session)
+    query, triggered_dates, _ = DagModel.dags_needing_dagruns(session=session)
     models = [model for model in query.all() if model.dag_id in triggered_dates]
     assert {model.dag_id for model in models} == set(dag_ids)
     runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
@@ -16303,6 +16386,827 @@ def test_asset_triggered_dag_with_invalid_params_does_not_block_others(
         select(AssetDagRunQueue.target_dag_id).where(AssetDagRunQueue.target_dag_id.in_(dag_ids))
     ).all()
     assert queued == ["invalid-params-consumer"]
+
+
+EVENT_SUBSCRIPTION = EventSubscription(
+    source="github", type="pull_request.labeled", conf={"pr_number": "pull_request.number"}
+)
+
+
+def _make_event_scheduled_dag(
+    dag_maker: DagMaker, dag_id: str, session: Session, *, task_kwargs: dict | None = None, **dag_kwargs
+) -> DagModel:
+    with dag_maker(dag_id=dag_id, schedule=EVENT_SUBSCRIPTION, session=session, **dag_kwargs):
+        EmptyOperator(task_id="task", **(task_kwargs or {}))
+    dag_model = session.get(DagModel, dag_id)
+    assert dag_model is not None
+    return dag_model
+
+
+def _queue_events(
+    *, dag_id: str, count: int, session: Session, received_at: datetime.datetime | None = None
+) -> list[Event]:
+    """Store ``count`` events a second apart and queue each of them for the Dag, oldest first."""
+    base = received_at or timezone.utcnow()
+    events = []
+    for i in range(count):
+        event = Event(
+            source=EVENT_SUBSCRIPTION.source,
+            type=EVENT_SUBSCRIPTION.type,
+            dedup_key=f"{dag_id}-{i}",
+            keys={"repo": "apache/airflow"},
+            payload={"pull_request": {"number": i}},
+            received_at=base + timedelta(seconds=i),
+        )
+        session.add(event)
+        session.flush()  # Assign ids in list order.
+        events.append(event)
+    session.add_all(
+        EventDagRunQueue(
+            target_dag_id=dag_id,
+            event_id=event.id,
+            conf={"pr_number": event.payload["pull_request"]["number"]},
+            created_at=event.received_at,
+        )
+        for event in events
+    )
+    session.flush()
+    return events
+
+
+def _get_queued_event_ids(dag_id: str, session: Session) -> list[int]:
+    return list(
+        session.scalars(
+            select(EventDagRunQueue.event_id)
+            .where(EventDagRunQueue.target_dag_id == dag_id)
+            .order_by(EventDagRunQueue.event_id)
+        )
+    )
+
+
+def _get_runs_of(dag_id: str, session: Session) -> list[DagRun]:
+    return list(session.scalars(select(DagRun).where(DagRun.dag_id == dag_id).order_by(DagRun.run_after)))
+
+
+@contextmanager
+def _count_commits(session: Session) -> Iterator[list[int]]:
+    """Count the transactions committed on the session's engine while the block runs."""
+    engine = session.get_bind()
+    commits: list[int] = []
+
+    def _record_commit(_conn):
+        commits.append(1)
+
+    sa_event.listen(engine, "commit", _record_commit)
+    try:
+        yield commits
+    finally:
+        sa_event.remove(engine, "commit", _record_commit)
+
+
+@contextmanager
+def _record_statements(session: Session) -> Iterator[list[str]]:
+    """Collect the SQL statements sent to the session's engine while the block runs."""
+    engine = session.get_bind()
+    statements: list[str] = []
+
+    def _record_statement(_conn, _cursor, statement, _parameters, _context, _executemany):
+        statements.append(statement)
+
+    sa_event.listen(engine, "before_cursor_execute", _record_statement)
+    try:
+        yield statements
+    finally:
+        sa_event.remove(engine, "before_cursor_execute", _record_statement)
+
+
+def _find_statements_reading_triggering_events(statements: list[str]) -> list[str]:
+    # Every way of reading the events of a run goes through the association table.
+    return [statement for statement in statements if "dag_run_event" in statement]
+
+
+class TestSchedulerJobEventTriggered:
+    """Run creation from queued events, the callbacks of those runs and the event retention sweep."""
+
+    @pytest.fixture(autouse=True)
+    def per_test(self) -> Generator:
+        _clean_db()
+        clear_db_teams()
+        clear_db_dag_bundles()
+        self.runner = SchedulerJobRunner(
+            job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+        )
+
+        yield
+
+        _clean_db()
+        clear_db_teams()
+        clear_db_dag_bundles()
+
+    def test_creates_one_run_per_event(self, dag_maker: DagMaker, session: Session):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer", session)
+        events = _queue_events(dag_id=dag_model.dag_id, count=2, session=session)
+        session.add(self.runner.job)
+        session.flush()
+
+        self.runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+        session.flush()
+
+        runs = _get_runs_of(dag_model.dag_id, session)
+        assert [
+            (
+                run.run_type,
+                run.triggered_by,
+                run.state,
+                run.run_after,
+                run.conf,
+                run.logical_date,
+                run.data_interval_start,
+                run.creating_job_id,
+            )
+            for run in runs
+        ] == [
+            (
+                DagRunType.EVENT_TRIGGERED,
+                DagRunTriggeredByType.EVENT,
+                DagRunState.QUEUED,
+                event.received_at,
+                {"pr_number": index},
+                None,
+                None,
+                self.runner.job.id,
+            )
+            for index, event in enumerate(events)
+        ]
+        assert all(run.run_id.startswith("event_triggered__") for run in runs)
+        assert [run.triggering_events for run in runs] == [[event] for event in events]
+        assert [event.triggered_dagruns for event in events] == [[run] for run in runs]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == []
+
+    def test_max_active_runs_leaves_remaining_events_queued(self, dag_maker: DagMaker, session: Session):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-capped", session, max_active_runs=1)
+        events = _queue_events(dag_id=dag_model.dag_id, count=3, session=session)
+
+        self.runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+        session.flush()
+
+        # The oldest event starts the one allowed run; the others wait for a free slot.
+        assert [run.triggering_events for run in _get_runs_of(dag_model.dag_id, session)] == [[events[0]]]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [events[1].id, events[2].id]
+        assert session.scalar(
+            select(DagModel.exceeds_max_non_backfill).where(DagModel.dag_id == dag_model.dag_id)
+        )
+        # The saturated Dag is not selected again until a run finishes.
+        query, _, event_triggered_dag_ids = DagModel.dags_needing_dagruns(session)
+        assert query.all() == []
+        assert event_triggered_dag_ids == set()
+
+    def test_running_backfill_runs_do_not_use_up_max_active_runs(self, dag_maker: DagMaker, session: Session):
+        dag_model = _make_event_scheduled_dag(
+            dag_maker, "event-consumer-backfilled", session, max_active_runs=1
+        )
+        dag_maker.create_dagrun(
+            run_type=DagRunType.BACKFILL_JOB,
+            state=DagRunState.RUNNING,
+            logical_date=DEFAULT_LOGICAL_DATE,
+            data_interval=DataInterval.exact(DEFAULT_LOGICAL_DATE),
+        )
+        [event] = _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        event_triggered_runs = [
+            run
+            for run in _get_runs_of(dag_model.dag_id, session)
+            if run.run_type == DagRunType.EVENT_TRIGGERED
+        ]
+        assert [run.triggering_events for run in event_triggered_runs] == [[event]]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == []
+
+    @pytest.mark.parametrize(
+        ("budget", "runs_per_loop"),
+        [
+            pytest.param(4, [2, 2], id="split_between_the_dags"),
+            pytest.param(3, [1, 1], id="split_rounded_down"),
+            pytest.param(1, [1, 0], id="used_up_by_the_first_dag"),
+        ],
+    )
+    def test_one_loop_creates_no_more_runs_than_the_creation_budget(
+        self, budget: int, runs_per_loop: list[int], dag_maker: DagMaker, session: Session, monkeypatch
+    ):
+        monkeypatch.setattr(DagModel, "NUM_DAGS_PER_DAGRUN_QUERY", budget)
+        dag_models = [
+            _make_event_scheduled_dag(dag_maker, f"event-consumer-budget-{index}", session)
+            for index in range(2)
+        ]
+        events = {
+            dag_model.dag_id: _queue_events(dag_id=dag_model.dag_id, count=3, session=session)
+            for dag_model in dag_models
+        }
+
+        for loop in (1, 2):
+            self.runner._create_dag_runs_event_triggered(dag_models=dag_models, session=session)
+            session.flush()
+
+            # Every loop continues with the oldest events the loops before it left queued.
+            for dag_model, runs_in_one_loop in zip(dag_models, runs_per_loop):
+                dag_events = events[dag_model.dag_id]
+                created = min(len(dag_events), loop * runs_in_one_loop)
+                assert [run.triggering_events for run in _get_runs_of(dag_model.dag_id, session)] == [
+                    [event] for event in dag_events[:created]
+                ]
+                assert _get_queued_event_ids(dag_model.dag_id, session) == [
+                    event.id for event in dag_events[created:]
+                ]
+
+    def test_events_of_dag_without_serialized_dag_stay_queued(
+        self, dag_maker: DagMaker, session: Session, caplog
+    ):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-unserialized", session)
+        events = _queue_events(dag_id=dag_model.dag_id, count=2, session=session)
+        session.execute(delete(SerializedDagModel).where(SerializedDagModel.dag_id == dag_model.dag_id))
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        assert _get_runs_of(dag_model.dag_id, session) == []
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [event.id for event in events]
+        assert "Dag 'event-consumer-unserialized' not found in serialized_dag table" in caplog
+
+    def test_lowest_event_id_starts_the_next_run(self, dag_maker: DagMaker, session: Session):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-ordered", session, max_active_runs=1)
+        events = _queue_events(dag_id=dag_model.dag_id, count=2, session=session)
+        # Queue the first event after the second one: the time of queueing must not decide the order.
+        first_row = session.get(EventDagRunQueue, (dag_model.dag_id, events[0].id))
+        assert first_row is not None
+        first_row.created_at = events[1].received_at + timedelta(minutes=1)
+        session.flush()
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        assert [run.triggering_events for run in _get_runs_of(dag_model.dag_id, session)] == [[events[0]]]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [events[1].id]
+
+    @pytest.mark.parametrize("locked_index", [0, 1])
+    @mock.patch("airflow.jobs.scheduler_job_runner.with_row_locks", autospec=True)
+    def test_rows_locked_elsewhere_stay_queued(
+        self, mock_with_row_locks, locked_index: int, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-skip-locked", session)
+        events = _queue_events(dag_id=dag_model.dag_id, count=2, session=session)
+
+        def _lock_only_selected_event(query, **_):
+            # Simulate SKIP LOCKED skipping the other row, e.g. held by another scheduler.
+            return query.where(EventDagRunQueue.event_id == events[locked_index].id)
+
+        mock_with_row_locks.side_effect = _lock_only_selected_event
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        assert [run.triggering_events for run in _get_runs_of(dag_model.dag_id, session)] == [
+            [events[locked_index]]
+        ]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [events[1 - locked_index].id]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @pytest.mark.parametrize(
+        "build_locking_statement",
+        [
+            pytest.param(
+                lambda dag_id, event_id: (
+                    select(EventDagRunQueue.event_id)
+                    .where(EventDagRunQueue.target_dag_id == dag_id, EventDagRunQueue.event_id == event_id)
+                    .with_for_update()
+                ),
+                id="queue-row-locked",
+            ),
+            # The retention sweep deletes events, and the queue rows go with them.
+            pytest.param(
+                lambda dag_id, event_id: delete(Event).where(Event.id == event_id),
+                id="event-being-deleted",
+            ),
+        ],
+    )
+    def test_create_dag_runs_event_does_not_wait_on_rows_locked_elsewhere(
+        self, build_locking_statement, dag_maker: DagMaker, session: Session
+    ):
+        dag_id = _make_event_scheduled_dag(dag_maker, "event-consumer-locked-elsewhere", session).dag_id
+        events = _queue_events(dag_id=dag_id, count=3, session=session)
+        session.commit()
+
+        def create_dag_runs():
+            with create_session(scoped=False) as other:
+                self.runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", other), other)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, create_session(scoped=False) as locker:
+            # Hold the oldest row, the first one run creation would take.
+            locker.execute(build_locking_statement(dag_id, events[0].id))
+            future = pool.submit(create_dag_runs)
+            try:
+                future.result(timeout=10)
+            finally:
+                locker.rollback()
+
+        assert [run.triggering_events for run in _get_runs_of(dag_id, session)] == [[events[1]], [events[2]]]
+        # The row held elsewhere is neither consumed nor removed.
+        assert _get_queued_event_ids(dag_id, session) == [events[0].id]
+
+    @pytest.mark.backend("postgres", "mysql")
+    def test_lock_leaves_the_rest_of_the_backlog_free(self, dag_maker: DagMaker, session: Session):
+        dag_id = _make_event_scheduled_dag(dag_maker, "event-consumer-lock-footprint", session).dag_id
+        event_ids = [event.id for event in _queue_events(dag_id=dag_id, count=4, session=session)]
+        session.commit()
+
+        with create_session(scoped=False) as holder:
+            locked_rows = self.runner._lock_queued_event_records(dag_id=dag_id, limit=2, session=holder)
+            locked_event_ids = [row.event_id for row, _ in locked_rows]
+            # What another transaction, such as the retention sweep, can lock in the meantime.
+            free_event_ids = session.scalars(
+                select(EventDagRunQueue.event_id)
+                .where(EventDagRunQueue.target_dag_id == dag_id)
+                .order_by(EventDagRunQueue.event_id)
+                .with_for_update(skip_locked=True)
+            ).all()
+            session.rollback()
+            holder.rollback()
+
+        assert locked_event_ids == event_ids[:2]
+        assert free_event_ids == event_ids[2:]
+
+    def test_event_that_already_started_a_run_is_not_fired_again(self, dag_maker: DagMaker, session: Session):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-idempotent", session)
+        [event] = _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+        assert len(_get_runs_of(dag_model.dag_id, session)) == 1
+
+        # A row for an event that already started a run of the Dag is dropped, not fired again.
+        session.add(EventDagRunQueue(target_dag_id=dag_model.dag_id, event_id=event.id, conf={}))
+        session.flush()
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        assert len(_get_runs_of(dag_model.dag_id, session)) == 1
+        assert _get_queued_event_ids(dag_model.dag_id, session) == []
+
+    def test_events_of_dag_with_invalid_params_are_dropped_and_do_not_block_other_dags(
+        self, dag_maker: DagMaker, session: Session
+    ):
+        dag_ids = ["invalid-params-event-consumer", "healthy-event-consumer"]
+        for dag_id in dag_ids:
+            with dag_maker(dag_id=dag_id, schedule=EVENT_SUBSCRIPTION, session=session):
+                EmptyOperator(task_id="task")
+                if dag_id == dag_ids[0]:
+                    # Bypass the parse-time check: simulates a Dag serialized before the stricter validation.
+                    dag_maker.dag.params["d"] = Param("garbage", type="string", format="date-time")
+        for dag_id in dag_ids:
+            _queue_events(dag_id=dag_id, count=1, session=session)
+        dag_models = session.scalars(select(DagModel).where(DagModel.dag_id.in_(dag_ids))).all()
+
+        self.runner._create_dag_runs_event_triggered(dag_models=dag_models, session=session)
+        session.flush()
+
+        assert len(_get_runs_of(dag_ids[1], session)) == 1
+        assert _get_runs_of(dag_ids[0], session) == []
+        assert session.scalars(select(EventDagRunQueue.target_dag_id)).all() == []
+
+    def test_event_with_invalid_run_conf_is_dropped_and_reported_once(
+        self, dag_maker: DagMaker, session: Session, caplog
+    ):
+        dag_model = _make_event_scheduled_dag(
+            dag_maker, "event-consumer-typed-params", session, params={"pr_number": Param(0, type="integer")}
+        )
+        events = _queue_events(dag_id=dag_model.dag_id, count=3, session=session)
+        bad_row = session.get(EventDagRunQueue, (dag_model.dag_id, events[0].id))
+        assert bad_row is not None
+        bad_row.conf = {"pr_number": "not-a-number"}
+        session.flush()
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        # The later events of the Dag get their runs in the same loop.
+        assert [run.triggering_events for run in _get_runs_of(dag_model.dag_id, session)] == [
+            [events[1]],
+            [events[2]],
+        ]
+        assert _get_queued_event_ids(dag_model.dag_id, session) == []
+
+        # Nothing is left to retry, so the next loop does not report the event again.
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+
+        rejected = "Event did not start a Dag run: its run conf failed the Dag's params validation"
+        assert len([entry for entry in caplog.entries if entry["event"] == rejected]) == 1
+        assert {
+            "event": rejected,
+            "log_level": "error",
+            "dag_id": dag_model.dag_id,
+            "event_id": events[0].id,
+            "error": re.compile("Invalid input for param pr_number: 'not-a-number' is not of type 'integer'"),
+        } in caplog
+
+    @pytest.mark.parametrize(
+        ("schedule", "allowed_run_types", "reason"),
+        [
+            pytest.param(None, None, "the Dag is no longer scheduled by events", id="timetable"),
+            pytest.param(
+                EVENT_SUBSCRIPTION,
+                [DagRunType.MANUAL.value],
+                "the Dag's allowed_run_types excludes event_triggered",
+                id="allowed_run_types",
+            ),
+        ],
+    )
+    @mock.patch("airflow.jobs.scheduler_job_runner._EDRQ_DELETE_CHUNK_SIZE", 2)
+    def test_rows_of_dag_that_cannot_have_event_triggered_runs_are_dropped_in_batches(
+        self, schedule, allowed_run_types, reason, dag_maker: DagMaker, session: Session, caplog
+    ):
+        with dag_maker(dag_id="former-event-consumer", schedule=schedule, session=session):
+            EmptyOperator(task_id="task")
+        dag_model = session.get(DagModel, "former-event-consumer")
+        assert dag_model is not None
+        # Set on the model to bypass the parse-time check of the Task SDK.
+        dag_model.allowed_run_types = allowed_run_types
+        session.flush()
+        events = _queue_events(dag_id=dag_model.dag_id, count=3, session=session)
+
+        # The queue rows alone select the Dag and route it to event-triggered run creation.
+        self.runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+        session.flush()
+
+        # One batch per loop; the row left behind selects the Dag again.
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [events[2].id]
+
+        self.runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+        session.flush()
+
+        assert _get_queued_event_ids(dag_model.dag_id, session) == []
+        assert _get_runs_of(dag_model.dag_id, session) == []
+        assert [
+            (entry["log_level"], entry["dag_id"], entry["reason"], entry["count"])
+            for entry in caplog.entries
+            if entry["event"] == "Dropped queued events of a Dag that cannot have event-triggered runs"
+        ] == [("warning", dag_model.dag_id, reason, 2), ("warning", dag_model.dag_id, reason, 1)]
+
+    @mock.patch("airflow.jobs.scheduler_job_runner.with_row_locks", autospec=True)
+    def test_rows_locked_elsewhere_are_not_dropped(
+        self, mock_with_row_locks, dag_maker: DagMaker, session: Session, caplog
+    ):
+        with dag_maker(dag_id="former-event-consumer-locked", schedule=None, session=session):
+            EmptyOperator(task_id="task")
+        dag_model = session.get(DagModel, "former-event-consumer-locked")
+        assert dag_model is not None
+        events = _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
+        # Simulate SKIP LOCKED skipping the row, e.g. while the retention sweep deletes its event.
+        mock_with_row_locks.side_effect = lambda query, **_: query.limit(0)
+
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+
+        assert _get_queued_event_ids(dag_model.dag_id, session) == [events[0].id]
+        assert "Dropped queued events of a Dag that cannot have event-triggered runs" not in caplog
+
+    def _start_event_triggered_run(
+        self, dag_model: DagModel, session: Session
+    ) -> tuple[DagRun, list[EventDagRunReference]]:
+        """
+        Queue one event for the Dag, let the scheduler create the run for it and mark the run running.
+
+        Returns the run as a later scheduler loop finds it, with none of its relationships loaded,
+        and the event that started it in the form callbacks carry it.
+        """
+        [event] = _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
+        self.runner._create_dag_runs_event_triggered(dag_models=[dag_model], session=session)
+        session.flush()
+        [run] = _get_runs_of(dag_model.dag_id, session)
+        run.state = DagRunState.RUNNING
+        run.start_date = timezone.utcnow()
+        triggering_events = [EventDagRunReference.model_validate(event)]
+        session.commit()
+        # The scheduler keeps no ORM objects from one loop to the next.
+        session.expunge_all()
+        [run] = _get_runs_of(dag_model.dag_id, session)
+        return run, triggering_events
+
+    @pytest.mark.parametrize(
+        ("dag_kwargs", "ti_state", "run_age", "reason"),
+        [
+            pytest.param(
+                {"on_success_callback": lambda context: None},
+                TaskInstanceState.SUCCESS,
+                timedelta(0),
+                "success",
+                id="success",
+            ),
+            pytest.param(
+                {"on_failure_callback": lambda context: None},
+                TaskInstanceState.FAILED,
+                timedelta(0),
+                "task_failure",
+                id="task_failure",
+            ),
+            pytest.param(
+                {"on_failure_callback": lambda context: None, "dagrun_timeout": timedelta(minutes=1)},
+                None,
+                timedelta(days=1),
+                "timed_out",
+                id="timed_out",
+            ),
+        ],
+    )
+    def test_dag_callback_carries_triggering_events(
+        self, dag_kwargs, ti_state, run_age, reason, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-dag-callback", session, **dag_kwargs)
+        run, triggering_events = self._start_event_triggered_run(dag_model, session)
+        run.start_date = timezone.utcnow() - run_age
+        [ti] = run.task_instances
+        ti.state = ti_state
+        session.flush()
+
+        callback = self.runner._schedule_dag_run(run, session)
+
+        assert callback is not None
+        assert callback.msg == reason
+        assert callback.context_from_server is not None
+        assert callback.context_from_server.dag_run is not None
+        assert callback.context_from_server.dag_run.triggering_events == triggering_events
+
+    @pytest.mark.parametrize(
+        ("request_type", "task_kwargs"),
+        [
+            pytest.param(
+                TaskCallbackRequest, {"on_failure_callback": lambda context: None}, id="failure_callback"
+            ),
+            pytest.param(
+                EmailRequest, {"email": "test@example.com", "email_on_failure": True}, id="failure_email"
+            ),
+        ],
+    )
+    def test_callback_of_externally_killed_task_carries_triggering_events(
+        self, request_type, task_kwargs, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(
+            dag_maker, "event-consumer-killed-task", session, task_kwargs=task_kwargs
+        )
+        run, triggering_events = self._start_event_triggered_run(dag_model, session)
+        [ti] = run.task_instances
+        ti.state = TaskInstanceState.QUEUED
+        session.commit()
+        callback_sink = mock.create_autospec(DatabaseCallbackSink, instance=True)
+        executor = self.runner.executor
+        executor.callback_sink = callback_sink
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = TaskInstanceState.FAILED, None
+
+        self.runner._process_executor_events(executor=executor, session=session)
+
+        callback_sink.send.assert_called_once()
+        request = callback_sink.send.call_args.args[0]
+        assert isinstance(request, request_type)
+        assert request.context_from_server.dag_run.triggering_events == triggering_events
+
+    def test_callback_of_task_without_heartbeat_carries_triggering_events(
+        self, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-lost-task", session)
+        run, triggering_events = self._start_event_triggered_run(dag_model, session)
+        [ti] = run.task_instances
+        ti.state = TaskInstanceState.RUNNING
+        ti.start_date = timezone.utcnow() - timedelta(minutes=10)
+        ti.last_heartbeat_at = timezone.utcnow() - timedelta(minutes=6)
+        session.flush()
+        callback_sink = mock.create_autospec(DatabaseCallbackSink, instance=True)
+        self.runner.executor.callback_sink = callback_sink
+
+        task_instances = self.runner._find_task_instances_without_heartbeats(session=session)
+        # Detach all ORM objects: the callback must not need a lazy load of the run's events.
+        session.expunge_all()
+        self.runner._purge_task_instances_without_heartbeats(task_instances, session=session)
+
+        callback_sink.send.assert_called_once()
+        request = callback_sink.send.call_args.args[0]
+        assert request.context_from_server.dag_run.triggering_events == triggering_events
+
+    def test_callback_of_task_stuck_in_queued_carries_triggering_events(
+        self, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(
+            dag_maker,
+            "event-consumer-stuck-task",
+            session,
+            task_kwargs={"on_failure_callback": lambda context: None},
+        )
+        run, triggering_events = self._start_event_triggered_run(dag_model, session)
+        [ti] = run.task_instances
+        ti.state = TaskInstanceState.QUEUED
+        session.commit()
+        callback_sink = mock.create_autospec(DatabaseCallbackSink, instance=True)
+        executor = self.runner.executor
+        executor.callback_sink = callback_sink
+        self.runner._num_stuck_queued_retries = 0
+
+        self.runner._maybe_requeue_stuck_ti(ti=ti, session=session, executor=executor)
+
+        callback_sink.send.assert_called_once()
+        request = callback_sink.send.call_args.args[0]
+        assert request.context_from_server.dag_run.triggering_events == triggering_events
+
+    def test_finished_task_without_callback_request_does_not_read_the_events_of_its_run(
+        self, dag_maker: DagMaker, session: Session
+    ):
+        """An event payload can be as large as [events] max_payload_size; this query runs on every loop."""
+        dag_model = _make_event_scheduled_dag(
+            dag_maker,
+            "event-consumer-finished-task",
+            session,
+            task_kwargs={"on_failure_callback": lambda context: None},
+        )
+        run, _ = self._start_event_triggered_run(dag_model, session)
+        [ti] = run.task_instances
+        ti.state = TaskInstanceState.SUCCESS
+        session.commit()
+        callback_sink = mock.create_autospec(DatabaseCallbackSink, instance=True)
+        executor = self.runner.executor
+        executor.callback_sink = callback_sink
+        executor.event_buffer[TaskInstanceUuid(ti.id)] = TaskInstanceState.SUCCESS, None
+        session.expunge_all()
+
+        with _record_statements(session) as statements:
+            self.runner._process_executor_events(executor=executor, session=session)
+
+        assert not executor.event_buffer
+        callback_sink.send.assert_not_called()
+        assert _find_statements_reading_triggering_events(statements) == []
+
+    def test_finding_tasks_without_heartbeat_does_not_read_the_events_of_their_runs(
+        self, dag_maker: DagMaker, session: Session
+    ):
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-silent-task", session)
+        run, _ = self._start_event_triggered_run(dag_model, session)
+        [ti] = run.task_instances
+        ti.state = TaskInstanceState.RUNNING
+        ti.start_date = timezone.utcnow() - timedelta(minutes=10)
+        ti.last_heartbeat_at = timezone.utcnow() - timedelta(minutes=6)
+        session.commit()
+        session.expunge_all()
+
+        with _record_statements(session) as statements:
+            task_instances = self.runner._find_task_instances_without_heartbeats(session=session)
+
+        assert [found.id for found in task_instances] == [ti.id]
+        assert _find_statements_reading_triggering_events(statements) == []
+
+    @pytest.mark.parametrize(
+        ("multi_team", "expect_team_tag"),
+        [
+            pytest.param("true", True, id="with_team"),
+            pytest.param("false", False, id="without_team"),
+        ],
+    )
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_event_triggered_dagruns_respects_team_name(
+        self, mock_get_backend, multi_team, expect_team_tag, dag_maker: DagMaker, session: Session
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+
+        suffix = "with_team" if expect_team_tag else "without_team"
+        team_name = f"team_event_trig_{suffix}"
+        team = Team(name=team_name)
+        session.add(team)
+        session.flush()
+        bundle_name = f"bundle_event_trig_{suffix}"
+        bundle = DagBundleModel(name=bundle_name)
+        bundle.teams.append(team)
+        session.add(bundle)
+        session.commit()
+
+        dag_model = _make_event_scheduled_dag(
+            dag_maker, f"event-consumer-{suffix}", session, bundle_name=bundle_name
+        )
+        _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
+
+        with conf_vars({("core", "multi_team"): multi_team}):
+            runner = SchedulerJobRunner(job=Job(), executors=[MockExecutor(do_update=False)])
+            runner._create_dagruns_for_dags(cast("CommitProhibitorGuard", session), session)
+
+        if expect_team_tag:
+            mock_stats.incr.assert_any_call("event.triggered_dagruns", tags={"team_name": team_name})
+        else:
+            mock_stats.incr.assert_any_call("event.triggered_dagruns")
+
+    @conf_vars({("events", "retention_days"): "7", ("events", "cleanup_batch_size"): "2"})
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    # time_machine does not move time.monotonic, which the sweep measures its budget with.
+    @mock.patch("airflow.jobs.scheduler_job_runner.EVENT_CLEANUP_TIME_BUDGET", 3600.0)
+    @time_machine.travel("2026-11-19 12:00:00+00:00", tick=False)
+    def test_cleanup_expired_events_deletes_in_committed_batches(
+        self, mock_get_backend, dag_maker: DagMaker, session: Session
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        now = timezone.utcnow()
+        dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-retention", session)
+        expired = [
+            Event(
+                source="github",
+                type="t",
+                dedup_key=f"expired-{i}",
+                received_at=now - timedelta(days=8, seconds=i),
+            )
+            for i in range(5)
+        ]
+        fresh = Event(source="github", type="t", dedup_key="fresh", received_at=now - timedelta(days=6))
+        session.add_all([*expired, fresh])
+        session.flush()
+        # Rows referencing an expired event go with it; the run it started stays.
+        session.add(EventDagRunQueue(target_dag_id=dag_model.dag_id, event_id=expired[0].id, conf={}))
+        run = dag_maker.create_dagrun()
+        run.triggering_events.append(expired[1])
+        # The sweep works in a session of its own, so it only sees what is committed.
+        session.commit()
+
+        with _count_commits(session) as commits:
+            backlog_left = self.runner._cleanup_expired_events()
+
+        assert backlog_left is False
+        assert session.scalars(select(Event.dedup_key)).all() == ["fresh"]
+        assert session.scalar(select(func.count()).select_from(EventDagRunQueue)) == 0
+        assert session.scalar(select(func.count()).select_from(dag_run_event_association_table)) == 0
+        assert session.scalar(select(func.count()).select_from(DagRun).where(DagRun.id == run.id)) == 1
+        # Batches of 2, 2 and 1, each committed on its own.
+        assert len(commits) == 3
+        assert [call for call in mock_stats.incr.call_args_list if call.args[0] == "event.expired"] == [
+            mock.call("event.expired", count=2),
+            mock.call("event.expired", count=2),
+            mock.call("event.expired", count=1),
+        ]
+
+    @conf_vars({("events", "retention_days"): "7", ("events", "cleanup_batch_size"): "2"})
+    @mock.patch("airflow.jobs.scheduler_job_runner.EVENT_CLEANUP_TIME_BUDGET", 0.0)
+    @time_machine.travel("2026-11-19 12:00:00+00:00", tick=False)
+    def test_cleanup_expired_events_leaves_a_backlog_over_its_time_budget_to_the_next_sweep(
+        self, session: Session
+    ):
+        now = timezone.utcnow()
+        session.add_all(
+            Event(source="github", type="t", dedup_key=f"expired-{i}", received_at=now - timedelta(days=8))
+            for i in range(5)
+        )
+        session.commit()
+
+        remaining_after_each_sweep = []
+        backlog_left_after_each_sweep = []
+        for _ in range(3):
+            with _count_commits(session) as commits:
+                backlog_left_after_each_sweep.append(self.runner._cleanup_expired_events())
+            assert len(commits) == 1
+            remaining_after_each_sweep.append(session.scalar(select(func.count()).select_from(Event)))
+
+        assert remaining_after_each_sweep == [3, 1, 0]
+        assert backlog_left_after_each_sweep == [True, True, False]
+
+    @pytest.mark.backend("postgres", "mysql")
+    @conf_vars({("events", "retention_days"): "7"})
+    def test_cleanup_expired_events_does_not_wait_on_events_locked_by_another_sweep(self, session: Session):
+        received_at = timezone.utcnow() - timedelta(days=8)
+        events = [
+            Event(source="github", type="t", dedup_key=f"expired-{i}", received_at=received_at)
+            for i in range(3)
+        ]
+        session.add_all(events)
+        session.commit()
+
+        with ThreadPoolExecutor(max_workers=1) as pool, create_session(scoped=False) as locker:
+            locker.execute(select(Event.id).where(Event.id == events[0].id).with_for_update())
+            future = pool.submit(self.runner._cleanup_expired_events)
+            try:
+                future.result(timeout=10)
+            finally:
+                locker.rollback()
+
+        assert session.scalars(select(Event.dedup_key)).all() == ["expired-0"]
+
+    @conf_vars({("events", "retention_days"): "0"})
+    def test_cleanup_expired_events_is_disabled_by_zero_retention(self, session: Session):
+        session.add(
+            Event(
+                source="github",
+                type="t",
+                dedup_key="ancient",
+                received_at=timezone.utcnow() - timedelta(days=400),
+            )
+        )
+        session.commit()
+
+        with _count_commits(session) as commits:
+            self.runner._cleanup_expired_events()
+
+        assert session.scalar(select(func.count()).select_from(Event)) == 1
+        assert commits == []
 
 
 @pytest.mark.need_serialized_dag

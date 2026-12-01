@@ -285,6 +285,7 @@ _RESOURCE_TO_CONST = {
     "Variable": "VARIABLE",
     "Asset": "ASSET",
     "AssetAlias": "ASSET_ALIAS",
+    "Event": "EVENT",
 }
 
 

@@ -26,6 +26,8 @@ New bodies in this version:
 
 from __future__ import annotations
 
+from typing import Any
+
 from cadwyn import (
     RequestInfo,
     ResponseInfo,
@@ -36,9 +38,21 @@ from cadwyn import (
     schema,
 )
 
-from airflow.sdk.api.datamodels._generated import TIRunContext, TISuccessStatePayload, VariableResponse
+from airflow.sdk.api.datamodels._generated import (
+    DagRun,
+    DagRunType,
+    TIRunContext,
+    TISuccessStatePayload,
+    VariableResponse,
+)
 from airflow.sdk.exceptions import ErrorType
-from airflow.sdk.execution_time.comms import ErrorResponse, PutVariable
+from airflow.sdk.execution_time.comms import (
+    DagRunResult,
+    ErrorResponse,
+    PreviousDagRunResult,
+    PutVariable,
+    StartupDetails,
+)
 
 
 class AddExecutionTimeoutToSupervisorTIRunContext(VersionChange):
@@ -107,3 +121,46 @@ class AddXComBackendErrorType(VersionChange):
         """Report the failure as a generic one to a runtime whose version has no type for it."""
         if response.body.get("error") == ErrorType.XCOM_BACKEND_ERROR.value:
             response.body["error"] = ErrorType.GENERIC_ERROR.value
+
+
+def _downgrade_event_triggered_dag_run(dag_run: dict[str, Any]) -> None:
+    dag_run.pop("triggering_events", None)
+    # An older runtime validates run_type against its own DagRunType, which has no
+    # event_triggered member; a manual run is the closest thing it can represent.
+    if dag_run.get("run_type") == DagRunType.EVENT_TRIGGERED.value:
+        dag_run["run_type"] = DagRunType.MANUAL.value
+
+
+class AddTriggeringEventsToSupervisorDagRun(VersionChange):
+    """
+    Add ``triggering_events`` to the Dag run, and the ``event_triggered`` run type that carries them.
+
+    The supervisor-schema mirror of the execution API's ``AddTriggeringEventsToDagRun``.
+    """
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        # DagRunResult inherits the field, and Cadwyn only removes a field from the class that declares it.
+        schema(DagRun).field("triggering_events").didnt_exist,
+        enum(DagRunType).didnt_have("EVENT_TRIGGERED"),
+    )
+
+    # DagRun forbids unknown fields, so its older shape rejects a head body rather than dropping the
+    # field from it. A converter is looked up by the type of the message, never of a model nested
+    # in it, so every body that carries a Dag run needs its own.
+    @convert_response_to_previous_version_for(StartupDetails)  # type: ignore[arg-type]
+    def downgrade_dag_run_in_startup_details(response: ResponseInfo) -> None:
+        """Strip ``triggering_events`` and the new run type from the task's Dag run."""
+        _downgrade_event_triggered_dag_run(response.body["ti_context"]["dag_run"])
+
+    @convert_response_to_previous_version_for(DagRunResult)  # type: ignore[arg-type]
+    def downgrade_dag_run_result(response: ResponseInfo) -> None:
+        """Strip the same fields from a Dag run the task asked for."""
+        _downgrade_event_triggered_dag_run(response.body)
+
+    @convert_response_to_previous_version_for(PreviousDagRunResult)  # type: ignore[arg-type]
+    def downgrade_previous_dag_run_result(response: ResponseInfo) -> None:
+        """Strip the same fields from the previous Dag run, which may be null."""
+        if (dag_run := response.body.get("dag_run")) is not None:
+            _downgrade_event_triggered_dag_run(dag_run)

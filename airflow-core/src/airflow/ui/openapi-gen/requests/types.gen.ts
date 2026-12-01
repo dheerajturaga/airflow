@@ -961,6 +961,40 @@ export type CreateAssetEventsBody = {
 };
 
 /**
+ * Create event request: the producer's record of something that happened outside Airflow.
+ */
+export type CreateEventBody = {
+    /**
+     * The system the event came from, such as `github` or `dbt_cloud`. Printable ASCII characters without spaces.
+     */
+    source: string;
+    /**
+     * What happened, in the source's own vocabulary, such as `pull_request.labeled`. Printable ASCII characters without spaces.
+     */
+    type: string;
+    /**
+     * The producer's delivery id, in printable ASCII characters without spaces. Together with `source` it identifies the delivery: sending it again returns the stored event instead of storing another one. Omit it to have one generated, so the event is always stored.
+     */
+    dedup_key?: string | null;
+    /**
+     * Correlation keys that event subscriptions are matched on, such as `{"repo": "apache/airflow", "pr_number": "42"}`. Values must be strings. Their compact JSON encoding is bounded by 16384 bytes.
+     */
+    keys?: {
+        [key: string]: (string);
+    };
+    /**
+     * Opaque JSON handed to the Dags the event triggers; Airflow never interprets it. Its compact JSON encoding (UTF-8, no whitespace between tokens) is bounded by `[events] max_payload_size` bytes.
+     */
+    payload?: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * When the source says it happened, from 1970-01-01T00:00:01Z to 2038-01-19T03:14:07Z, the range every supported database stores. `received_at` is set by Airflow when the event is stored.
+     */
+    occurred_at?: string | null;
+};
+
+/**
  * Dag Collection serializer for responses.
  */
 export type DAGCollectionResponse = {
@@ -1410,6 +1444,19 @@ export type DagRunAssetReference = {
 };
 
 /**
+ * Dag run serializer for event responses.
+ */
+export type DagRunEventReference = {
+    dag_id: string;
+    run_id: string;
+    state: string;
+    start_date: string | null;
+    end_date: string | null;
+    run_after: string;
+    logical_date: string | null;
+};
+
+/**
  * Dag Run states from which the run may be mutated (patched, deleted).
  */
 export type DagRunMutableStates = 'queued' | 'success' | 'failed';
@@ -1426,12 +1473,12 @@ export type DagRunState = 'queued' | 'running' | 'success' | 'failed';
 /**
  * Class with TriggeredBy types for DagRun.
  */
-export type DagRunTriggeredByType = 'cli' | 'operator' | 'rest_api' | 'ui' | 'test' | 'timetable' | 'asset' | 'backfill';
+export type DagRunTriggeredByType = 'cli' | 'operator' | 'rest_api' | 'ui' | 'test' | 'timetable' | 'asset' | 'event' | 'backfill';
 
 /**
  * Class with DagRun types.
  */
-export type DagRunType = 'backfill' | 'scheduled' | 'manual' | 'operator_triggered' | 'asset_triggered' | 'asset_materialization';
+export type DagRunType = 'backfill' | 'scheduled' | 'manual' | 'operator_triggered' | 'asset_triggered' | 'asset_materialization' | 'event_triggered';
 
 /**
  * Dag schedule reference serializer for assets.
@@ -1621,6 +1668,14 @@ export type DryRunBackfillResponse = {
 };
 
 /**
+ * Event collection response.
+ */
+export type EventCollectionResponse = {
+    events: Array<EventResponse>;
+    total_entries: number;
+};
+
+/**
  * Event Log collection response supporting both offset and cursor pagination.
  */
 export type EventLogCollectionResponse = {
@@ -1663,6 +1718,96 @@ export type EventLogResponse = {
     dag_display_name?: string | null;
     task_display_name?: string | null;
     team_name?: string | null;
+};
+
+/**
+ * Event serializer for responses.
+ */
+export type EventResponse = {
+    id: number;
+    source: string;
+    type: string;
+    dedup_key: string;
+    keys: {
+        [key: string]: (string);
+    };
+    occurred_at: string | null;
+    received_at: string;
+    /**
+     * The Dag runs this event started.
+     */
+    triggered_dagruns: Array<DagRunEventReference>;
+    payload: {
+        [key: string]: JsonValue;
+    };
+};
+
+/**
+ * Event subscription collection response.
+ */
+export type EventSubscriptionCollectionResponse = {
+    event_subscriptions: Array<EventSubscriptionResponse>;
+    total_entries: number;
+};
+
+/**
+ * What a Dag does with the events a subscription matches.
+ */
+export type EventSubscriptionKind = 'schedule' | 'wait' | 'cancel';
+
+/**
+ * Event subscription serializer for responses.
+ */
+export type EventSubscriptionResponse = {
+    id: number;
+    dag_id: string;
+    /**
+     * Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.
+     */
+    task_id: string | null;
+    kind: EventSubscriptionKind;
+    source: string;
+    type: string;
+    /**
+     * Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.
+     */
+    match: {
+        [key: string]: JsonValue;
+    };
+    /**
+     * Run conf name to the dotted path in the event payload it is read from.
+     */
+    conf: {
+        [key: string]: (string);
+    };
+    created_at: string;
+};
+
+/**
+ * Event collection response of the events list, whose events come without their payload.
+ */
+export type EventSummaryCollectionResponse = {
+    events: Array<EventSummaryResponse>;
+    total_entries: number;
+};
+
+/**
+ * Event serializer for the responses that list the stored events: an event without its payload.
+ */
+export type EventSummaryResponse = {
+    id: number;
+    source: string;
+    type: string;
+    dedup_key: string;
+    keys: {
+        [key: string]: (string);
+    };
+    occurred_at: string | null;
+    received_at: string;
+    /**
+     * The Dag runs this event started.
+     */
+    triggered_dagruns: Array<DagRunEventReference>;
 };
 
 /**
@@ -3720,7 +3865,7 @@ export type LoopSummaryResponse = {
 /**
  * Define all menu items defined in the menu.
  */
-export type MenuItem = 'Required Actions' | 'Assets' | 'Audit Log' | 'Config' | 'Connections' | 'Dags' | 'Dag Bundles' | 'Deadlines' | 'Docs' | 'Jobs' | 'Plugins' | 'Pools' | 'Providers' | 'Variables' | 'XComs';
+export type MenuItem = 'Required Actions' | 'Assets' | 'Audit Log' | 'Config' | 'Connections' | 'Dags' | 'Dag Bundles' | 'Deadlines' | 'Docs' | 'Events' | 'Jobs' | 'Plugins' | 'Pools' | 'Providers' | 'Variables' | 'XComs';
 
 /**
  * Menu Item Collection serializer for responses.
@@ -4502,6 +4647,13 @@ export type GetUpstreamAssetEventsData = {
 
 export type GetUpstreamAssetEventsResponse = AssetEventCollectionResponse;
 
+export type GetTriggeringEventsData = {
+    dagId: string;
+    dagRunId: string;
+};
+
+export type GetTriggeringEventsResponse = EventCollectionResponse;
+
 export type ClearDagRunData = {
     dagId: string;
     dagRunId: string;
@@ -4982,6 +5134,53 @@ export type GetEventLogsData = {
 };
 
 export type GetEventLogsResponse = EventLogCollectionResponse;
+
+export type GetEventsData = {
+    /**
+     * Return only the events with this dedup key; with `source`, that names one delivery.
+     */
+    dedupKey?: string | null;
+    limit?: number;
+    offset?: number;
+    /**
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `id, source, type, received_at, occurred_at, dedup_key`
+     */
+    orderBy?: Array<(string)>;
+    receivedAtGt?: string | null;
+    receivedAtGte?: string | null;
+    receivedAtLt?: string | null;
+    receivedAtLte?: string | null;
+    /**
+     * Return only the events of this source.
+     */
+    source?: string | null;
+    /**
+     * Return only the events of this type.
+     */
+    type?: string | null;
+};
+
+export type GetEventsResponse = EventSummaryCollectionResponse;
+
+export type CreateEventData = {
+    requestBody: CreateEventBody;
+};
+
+export type CreateEventResponse = EventResponse;
+
+export type GetEventData = {
+    eventId: number;
+};
+
+export type GetEventResponse = EventResponse;
+
+export type GetDagEventSubscriptionsData = {
+    dagId: string;
+    limit?: number;
+    offset?: number;
+};
+
+export type GetDagEventSubscriptionsResponse = EventSubscriptionCollectionResponse;
 
 export type GetExtraLinksData = {
     dagId: string;
@@ -7421,6 +7620,33 @@ export type $OpenApiTs = {
             };
         };
     };
+    '/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/triggeringEvents': {
+        get: {
+            req: GetTriggeringEventsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventCollectionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
     '/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/clear': {
         post: {
             req: ClearDagRunData;
@@ -8317,6 +8543,116 @@ export type $OpenApiTs = {
                  * Forbidden
                  */
                 403: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/events': {
+        get: {
+            req: GetEventsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventSummaryCollectionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+        post: {
+            req: CreateEventData;
+            res: {
+                /**
+                 * An event with this `source` and `dedup_key` was already stored; it is returned unchanged.
+                 */
+                200: EventResponse;
+                /**
+                 * Successful Response
+                 */
+                201: EventResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Request Entity Too Large
+                 */
+                413: HTTPExceptionResponse;
+                /**
+                 * Unprocessable Entity
+                 */
+                422: HTTPExceptionResponse;
+                /**
+                 * Too Many Requests
+                 */
+                429: HTTPExceptionResponse;
+            };
+        };
+    };
+    '/api/v2/events/{event_id}': {
+        get: {
+            req: GetEventData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/dags/{dag_id}/eventSubscriptions': {
+        get: {
+            req: GetDagEventSubscriptionsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventSubscriptionCollectionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */

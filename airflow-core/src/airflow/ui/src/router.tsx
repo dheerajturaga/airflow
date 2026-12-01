@@ -63,6 +63,8 @@ const loadDagsList = lazyRoute(() => import("src/pages/DagsList"), "DagsList");
 const loadDashboard = lazyRoute(() => import("src/pages/Dashboard"), "Dashboard");
 const loadDeadlines = lazyRoute(() => import("src/pages/Deadlines"), "Deadlines");
 const loadEvents = lazyRoute(() => import("src/pages/Events"), "Events");
+const loadExternalEvent = lazyRoute(() => import("src/pages/ExternalEvent"), "ExternalEvent");
+const loadExternalEvents = lazyRoute(() => import("src/pages/ExternalEvents"), "ExternalEvents");
 const loadExternalView = lazyRoute(() => import("src/pages/ExternalView"), "ExternalView");
 const loadGroupTaskInstance = lazyRoute(() => import("src/pages/GroupTaskInstance"), "GroupTaskInstance");
 const loadGroupTaskInstances = lazyRoute(() => import("src/pages/GroupTaskInstance"), "GroupTaskInstances");
@@ -231,6 +233,14 @@ export const routerConfig = [
       {
         lazy: loadEvents,
         path: "events",
+      },
+      {
+        lazy: loadExternalEvents,
+        path: "external_events",
+      },
+      {
+        lazy: loadExternalEvent,
+        path: "external_events/:eventId",
       },
       {
         lazy: loadXCom,

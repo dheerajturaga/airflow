@@ -56,7 +56,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.config import conf_vars
 from tests_common.test_utils.dag import sync_dag_to_db
-from tests_common.test_utils.db import clear_db_runs, parse_and_sync_to_db
+from tests_common.test_utils.db import clear_db_events, clear_db_runs, parse_and_sync_to_db
 from unit.dag_processing.fake_lang_sdk import fake_coordinator, write_native_file
 
 if TYPE_CHECKING:
@@ -593,6 +593,35 @@ class TestCliTasks:
 
         with redirect_stdout(io.StringIO()):
             task_command.task_render(args)
+
+    @pytest.fixture
+    def _clear_events(self):
+        clear_db_events()
+        yield
+        clear_db_events()
+
+    @pytest.mark.usefixtures("_clear_events")
+    def test_get_ti_loads_triggering_events_before_the_run_detaches(self, dag_maker, session):
+        """The ``triggering_events`` context key renders from a run the session no longer holds."""
+        from airflow.api_fastapi.execution_api.datamodels.taskinstance import DagRun as DagRunPydantic
+        from airflow.models.event import Event
+
+        with dag_maker(dag_id="test_triggering_events", session=session, serialized=True):
+            BaseOperator(task_id="op")
+        dr = dag_maker.create_dagrun()
+        dr.triggering_events.append(
+            Event(source="github", type="pull_request.labeled", dedup_key="delivery-1", keys={}, payload={})
+        )
+        session.commit()
+        # The append above loaded the relationship; ``_get_ti`` has to find it unloaded.
+        session.expire(dr, ["triggering_events"])
+
+        ti, _ = task_command._get_ti(
+            dag_maker.serialized_dag.get_task("op"), -1, logical_date_or_run_id=dr.run_id, session=session
+        )
+        session.expunge_all()
+
+        assert [e.source for e in DagRunPydantic.model_validate(ti.dag_run).triggering_events] == ["github"]
 
     @pytest.mark.db_test
     def test_task_render_handles_expired_dagrun(self, dag_maker, session):

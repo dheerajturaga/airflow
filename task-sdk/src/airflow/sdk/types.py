@@ -39,6 +39,7 @@ if TYPE_CHECKING:
         AssetEventDagRunReference,
         DagRunState,
         DagRunType,
+        EventDagRunReference,
         PreviousTIResponse,
         TaskInstanceState,
     )
@@ -124,6 +125,7 @@ class DagRunProtocol(Protocol):
     conf: dict[str, Any] | None
     triggering_user_name: str | None
     consumed_asset_events: list[AssetEventDagRunReference]
+    triggering_events: list[EventDagRunReference] | None
     partition_key: str | None
     partition_date: AwareDatetime | None
     note: str | None

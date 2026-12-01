@@ -310,6 +310,7 @@ class DagRunType(str, Enum):
     OPERATOR_TRIGGERED = "operator_triggered"
     ASSET_TRIGGERED = "asset_triggered"
     ASSET_MATERIALIZATION = "asset_materialization"
+    EVENT_TRIGGERED = "event_triggered"
 
 
 class DagWarningType(str, Enum):
@@ -1054,6 +1055,20 @@ class DagParseResultBody(BaseModel):
     ]
 
 
+class EventDagRunReference(BaseModel):
+    """
+    Schema for the Event model used in DagRun.
+    """
+
+    id: Annotated[int, Field(title="Id")]
+    source: Annotated[str, Field(title="Source")]
+    type: Annotated[str, Field(title="Type")]
+    keys: Annotated[dict[str, str], Field(title="Keys")]
+    payload: Annotated[dict[str, JsonValue | None], Field(title="Payload")]
+    occurred_at: Annotated[AwareDatetime | None, Field(title="Occurred At")]
+    received_at: Annotated[AwareDatetime, Field(title="Received At")]
+
+
 class HITLDetailRequest(BaseModel):
     """
     Schema for the request part of a Human-in-the-loop detail for a specific task instance.
@@ -1213,6 +1228,7 @@ class DagRun(BaseModel):
     conf: Annotated[dict[str, Any] | None, Field(title="Conf")] = None
     triggering_user_name: Annotated[str | None, Field(title="Triggering User Name")] = None
     consumed_asset_events: Annotated[list[AssetEventDagRunReference], Field(title="Consumed Asset Events")]
+    triggering_events: Annotated[list[EventDagRunReference] | None, Field(title="Triggering Events")] = None
     partition_key: Annotated[str | None, Field(title="Partition Key")]
     partition_date: Annotated[AwareDatetime | None, Field(title="Partition Date")] = None
     note: Annotated[str | None, Field(title="Note")] = None

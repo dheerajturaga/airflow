@@ -22,3 +22,6 @@ from airflow.providers.keycloak.auth_manager.resources import KeycloakResource
 class TestKeycloakResource:
     def test_asset(self):
         assert KeycloakResource.ASSET.value == "Asset"
+
+    def test_event(self):
+        assert KeycloakResource.EVENT.value == "Event"

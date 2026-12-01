@@ -18,7 +18,7 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import attrs
 
@@ -43,3 +43,17 @@ class AssetEvent:
     source_aliases: list[SerializedAssetAlias]
     partition_key: str | None
     partition_date: datetime | None = None
+
+
+@attrs.define(frozen=True)
+class Event:
+    """Event representation for the ``on_event_received`` listener hook."""
+
+    id: int
+    source: str
+    type: str
+    dedup_key: str
+    keys: dict[str, str]
+    payload: dict[str, Any]
+    occurred_at: datetime | None
+    received_at: datetime

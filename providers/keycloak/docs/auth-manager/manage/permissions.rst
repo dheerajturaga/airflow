@@ -106,6 +106,17 @@ This will create
 * user permissions (per-team when ``--teams`` is provided)
 * operations permissions (per-team when ``--teams`` is provided)
 
+The user permissions grant every scope of the ``Dag``, ``Asset`` and ``Event`` resources, so users may trigger
+Dag runs, create asset events and send events to ``POST /api/v2/events``. Events, like assets, belong to no
+team. With ``--teams`` the per-team user permissions cover the Dags of the team only: every role may list
+assets and events through the ``GlobalList`` permission and sees the ``Assets`` and ``Events`` menu entries,
+and ``create-team`` grants ``SuperAdmin`` every scope of both resources through the ``Admin`` permission.
+
+A Keycloak client provisioned by a version of this provider that predates the ``Event`` resource gains it
+by running ``create-resources`` and ``create-permissions`` again. With teams, run ``create-team`` again for
+each existing team instead: it creates the resource, adds it to the ``GlobalList`` and ``Admin`` permissions
+and gives the roles of the team the ``Events`` menu entry.
+
 Managing teams with Keycloak
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 

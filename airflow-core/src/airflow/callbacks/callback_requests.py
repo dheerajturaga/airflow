@@ -34,6 +34,10 @@ if TYPE_CHECKING:
 
 log = structlog.get_logger(logger_name=__name__)
 
+# The DagRun relationships behind the ``triggering_asset_events`` and ``triggering_events`` context
+# keys. Both must be loaded on the run: the execution API datamodel reads an unloaded one as empty.
+_RUN_EVENT_RELATIONSHIPS = ("consumed_asset_events", "triggering_events")
+
 
 class BaseCallbackRequest(BaseModel):
     """
@@ -107,7 +111,7 @@ class DagRunContext(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
-    def _sanitize_consumed_asset_events(cls, values: Mapping[str, Any]) -> Mapping[str, Any]:
+    def _sanitize_run_events(cls, values: Mapping[str, Any]) -> Mapping[str, Any]:
         if (dag_run := values.get("dag_run")) is None:
             return values
 
@@ -121,16 +125,11 @@ class DagRunContext(BaseModel):
         # Relationship access may raise DetachedInstanceError; on that path, reload DagRun
         # from the DB to avoid crashing the scheduler.
         try:
-            events = dag_run.consumed_asset_events
-            set_committed_value(
-                dag_run,
-                "consumed_asset_events",
-                list(events) if events is not None else [],
-            )
+            run_events = {name: getattr(dag_run, name) for name in _RUN_EVENT_RELATIONSHIPS}
         except DetachedInstanceError:
             log.warning(
                 "DagRunContext encountered DetachedInstanceError while accessing "
-                "consumed_asset_events; reloading DagRun from DB."
+                "the events of the DagRun; reloading DagRun from DB."
             )
             from sqlalchemy import select
             from sqlalchemy.orm import selectinload
@@ -148,17 +147,17 @@ class DagRunContext(BaseModel):
                     .options(
                         selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
                         selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+                        selectinload(DagRun.triggering_events),
                     )
                 )
 
                 # DagRun exists; reload is expected to succeed.
                 dag_run_reloaded = cast("DagRun", dag_run_reloaded)
-                reloaded_events = dag_run_reloaded.consumed_asset_events
+                run_events = {name: getattr(dag_run_reloaded, name) for name in _RUN_EVENT_RELATIONSHIPS}
 
-            # Install DB-backed relationship state on the detached instance.
-            set_committed_value(
-                dag_run, "consumed_asset_events", list(reloaded_events) if reloaded_events is not None else []
-            )
+        # Install the relationship state on the instance, which may be detached.
+        for name, events in run_events.items():
+            set_committed_value(dag_run, name, list(events) if events is not None else [])
 
         return values
 

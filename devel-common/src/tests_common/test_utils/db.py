@@ -70,6 +70,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_3_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 log = logging.getLogger(__name__)
@@ -303,6 +304,24 @@ def clear_db_assets():
             from airflow.models.asset import AssetWatcherModel
 
             session.execute(delete(AssetWatcherModel))
+
+
+@_retry_db
+def clear_db_events():
+    if not AIRFLOW_V_3_5_PLUS:
+        return
+    from airflow.models.event import (
+        Event,
+        EventDagRunQueue,
+        EventSubscriptionModel,
+        dag_run_event_association_table,
+    )
+
+    with create_session() as session:
+        session.execute(delete(dag_run_event_association_table))
+        session.execute(delete(EventDagRunQueue))
+        session.execute(delete(EventSubscriptionModel))
+        session.execute(delete(Event))
 
 
 @_retry_db
@@ -1038,6 +1057,7 @@ def create_default_connections_for_tests():
 def clear_all():
     clear_db_runs()
     clear_db_assets()
+    clear_db_events()
     clear_db_apdr()
     clear_db_pakl()
     clear_db_triggers()

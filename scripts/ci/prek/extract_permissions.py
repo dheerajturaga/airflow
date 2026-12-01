@@ -279,6 +279,7 @@ _FN_TO_RESOURCE_INFO: dict[str, tuple[str, str | None]] = {
     "requires_access_variable_bulk": ("Variable", None),
     "requires_access_asset": ("Asset", None),
     "requires_access_asset_alias": ("AssetAlias", None),
+    "requires_access_event": ("Event", None),
     "requires_access_view": ("View", None),
     "requires_access_dag_bundles": ("View", "DAG_BUNDLES"),
     # Any one of these lets the caller in, and shows the triggers used by that kind of thing.

@@ -50,6 +50,7 @@ from airflow.serialization.definitions.assets import (
     SerializedAssetAny,
     SerializedAssetBase,
 )
+from airflow.serialization.definitions.event import SerializedEventSubscription
 from airflow.serialization.encoders import encode_timetable, ensure_serialized_asset
 from airflow.serialization.serialized_objects import DagSerialization
 from airflow.timetables.assets import (
@@ -57,6 +58,7 @@ from airflow.timetables.assets import (
     AssetOrTimeSchedule as CoreAssetOrTimeSchedule,
 )
 from airflow.timetables.base import DagRunInfo, DataInterval, TimeRestriction, Timetable
+from airflow.timetables.event_subscription import EventTriggeredTimetable
 from airflow.timetables.simple import AssetTriggeredTimetable, NullTimetable, PartitionedAssetTimetable
 from airflow.utils.types import DagRunType
 
@@ -252,6 +254,16 @@ def test_core_asset_time_schedules_reject_nested_asset_aware_timetable(outer_typ
     timetable = outer_type(timetable=inner_type(), assets=asset)
 
     with pytest.raises(AirflowTimetableInvalid, match="Cannot nest asset-aware timetables"):
+        timetable.validate()
+
+
+@pytest.mark.parametrize("outer_type", [CoreAssetOrTimeSchedule, CoreAssetAndTimeSchedule])
+def test_core_asset_time_schedules_reject_nested_event_triggered_timetable(outer_type) -> None:
+    asset = SerializedAsset("test_asset", "test://asset/", "asset", {}, [])
+    inner = EventTriggeredTimetable([SerializedEventSubscription(source="github", type="push")])
+    timetable = outer_type(timetable=inner, assets=asset)
+
+    with pytest.raises(AirflowTimetableInvalid, match="Cannot nest an event-triggered timetable"):
         timetable.validate()
 
 

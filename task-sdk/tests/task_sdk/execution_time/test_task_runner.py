@@ -77,6 +77,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetResponse,
     DagRun,
     DagRunState,
+    EventDagRunReference,
     ExternalClearTargetPayload,
     PreviousTIResponse,
     TaskInstance,
@@ -181,6 +182,7 @@ from airflow.sdk.execution_time.context import (
     OutletEventAccessors,
     TaskStateStoreAccessor,
     TriggeringAssetEventsAccessor,
+    TriggeringEvent,
     VariableAccessor,
     _wrap_external_ref,
     set_current_team_name,
@@ -3177,6 +3179,7 @@ class TestRuntimeTaskInstance:
             "logical_date": timezone.datetime(2024, 12, 1, 1, 0, 0),
             "task_reschedule_count": 0,
             "triggering_asset_events": TriggeringAssetEventsAccessor.build(dr.consumed_asset_events),
+            "triggering_events": [],
             "ds": "2024-12-01",
             "ds_nodash": "20241201",
             "task_instance_key_str": "basic_task__hello__20241201",
@@ -3186,6 +3189,48 @@ class TestRuntimeTaskInstance:
             "partition_key": dr.partition_key,
             "partition_date": dr.partition_date,
         }
+
+    @pytest.mark.parametrize(
+        ("triggering_events", "expected"),
+        [
+            pytest.param(None, [], id="absent"),
+            pytest.param([], [], id="none_matched"),
+            pytest.param(
+                [
+                    EventDagRunReference(
+                        id=7,
+                        source="github",
+                        type="pull_request.labeled",
+                        keys={"repo": "apache/airflow", "pr_number": "42"},
+                        payload={"pull_request": {"number": 42}},
+                        occurred_at=None,
+                        received_at=timezone.datetime(2026, 11, 19, 12, 0, 5),
+                    )
+                ],
+                [
+                    TriggeringEvent(
+                        id=7,
+                        source="github",
+                        type="pull_request.labeled",
+                        keys={"repo": "apache/airflow", "pr_number": "42"},
+                        payload={"pull_request": {"number": 42}},
+                        occurred_at=None,
+                        received_at=timezone.datetime(2026, 11, 19, 12, 0, 5),
+                    )
+                ],
+                id="one_event",
+            ),
+        ],
+    )
+    def test_triggering_events_in_context(self, create_runtime_ti, triggering_events, expected):
+        """The events that started the run reach the task as a list of TriggeringEvent objects."""
+        task = BaseOperator(task_id="hello")
+        runtime_ti = create_runtime_ti(task=task, dag_id="basic_task", run_type="event_triggered")
+        runtime_ti._ti_context_from_server.dag_run.triggering_events = triggering_events
+
+        context = runtime_ti.get_template_context()
+
+        assert context["triggering_events"] == expected
 
     def test_partition_key_in_context(self, create_runtime_ti, mock_supervisor_comms):
         """Test that partition_key from dag_run is exposed in the template context."""

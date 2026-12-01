@@ -70,12 +70,15 @@ export type FilterableSearchParamsKeys =
   | SearchParamsKeys.DAG_ID_PATTERN
   | SearchParamsKeys.DAG_VERSION
   | SearchParamsKeys.DEADLINE_TIME_RANGE
+  | SearchParamsKeys.DEDUP_KEY
   | SearchParamsKeys.DURATION_GTE
   | SearchParamsKeys.DURATION_LTE
   | SearchParamsKeys.END_DATE_RANGE
   | SearchParamsKeys.EVENT_DATE_RANGE
+  | SearchParamsKeys.EVENT_SOURCE
   | SearchParamsKeys.EVENT_TYPE
   | SearchParamsKeys.EXECUTOR_CLASS
+  | SearchParamsKeys.EXTERNAL_EVENT_TYPE
   | SearchParamsKeys.FAVORITE
   | SearchParamsKeys.FROM_RANGE
   | SearchParamsKeys.GROUP_PATTERN
@@ -102,6 +105,7 @@ export type FilterableSearchParamsKeys =
   | SearchParamsKeys.PAUSED
   | SearchParamsKeys.POOL_NAME_PATTERN
   | SearchParamsKeys.QUEUE_NAME_PATTERN
+  | SearchParamsKeys.RECEIVED_AT_RANGE
   | SearchParamsKeys.RENDERED_MAP_INDEX
   | SearchParamsKeys.REPROCESS_BEHAVIOR
   | SearchParamsKeys.RESPONDED_BY_USER_NAME

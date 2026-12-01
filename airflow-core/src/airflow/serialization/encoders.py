@@ -71,11 +71,13 @@ from airflow.sdk import (
 )
 from airflow.sdk.bases.timetable import BaseTimetable
 from airflow.sdk.definitions.asset import AssetRef
+from airflow.sdk.definitions.event import EventSubscription, FromRun
 from airflow.sdk.definitions.timetables.assets import (
     AssetTriggeredTimetable,
     PartitionedAssetTimetable,
     PartitionedAtRuntime,
 )
+from airflow.sdk.definitions.timetables.event_subscription import EventTriggeredTimetable
 from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable, OnceTimetable
 from airflow.sdk.definitions.timetables.trigger import CronPartitionTimetable
 from airflow.serialization.decoders import decode_deadline_alert
@@ -88,6 +90,7 @@ from airflow.serialization.definitions.assets import (
     SerializedAssetRef,
 )
 from airflow.serialization.definitions.deadline import SerializedDeadlineAlert
+from airflow.serialization.definitions.event import SerializedEventSubscription, SerializedFromRun
 from airflow.serialization.enums import DagAttributeTypes as DAT, Encoding
 from airflow.serialization.helpers import (
     WaitPolicyNotSupported,
@@ -244,6 +247,36 @@ def encode_asset_like(a: BaseAsset | SerializedAssetBase) -> dict[str, Any]:
         case AssetRef() | SerializedAssetRef():
             return {"__type": DAT.ASSET_REF, **attrs.asdict(a)}
     raise ValueError(f"serialization not implemented for {type(a).__name__!r}")
+
+
+def encode_from_run(v: FromRun | SerializedFromRun) -> dict[str, Any]:
+    """
+    Encode a ``FromRun`` marker.
+
+    :meta private:
+    """
+    match v:
+        case FromRun() | SerializedFromRun():
+            return {"__type": DAT.FROM_RUN, "key": v.key}
+    raise ValueError(f"serialization not implemented for {type(v).__name__!r}")
+
+
+def encode_event_subscription(s: EventSubscription | SerializedEventSubscription) -> dict[str, Any]:
+    """
+    Encode an event subscription.
+
+    :meta private:
+    """
+    match s:
+        case EventSubscription() | SerializedEventSubscription():
+            return {
+                "__type": DAT.EVENT_SUBSCRIPTION,
+                "source": s.source,
+                "type": s.type,
+                "match": {k: v if isinstance(v, str) else encode_from_run(v) for k, v in s.match.items()},
+                "conf": dict(s.conf),
+            }
+    raise ValueError(f"serialization not implemented for {type(s).__name__!r}")
 
 
 def encode_deadline_alert(d: DeadlineAlert | SerializedDeadlineAlert) -> dict[str, Any]:
@@ -404,6 +437,7 @@ class _Serializer:
         CronPartitionTimetable: "airflow.timetables.trigger.CronPartitionTimetable",
         DeltaDataIntervalTimetable: "airflow.timetables.interval.DeltaDataIntervalTimetable",
         DeltaTriggerTimetable: "airflow.timetables.trigger.DeltaTriggerTimetable",
+        EventTriggeredTimetable: "airflow.timetables.event_subscription.EventTriggeredTimetable",
         EventsTimetable: "airflow.timetables.events.EventsTimetable",
         MultipleCronTriggerTimetable: "airflow.timetables.trigger.MultipleCronTriggerTimetable",
         NullTimetable: "airflow.timetables.simple.NullTimetable",
@@ -445,6 +479,14 @@ class _Serializer:
         return {
             "asset_condition": encode_asset_like(timetable.asset_condition),
             "batch_asset_events": timetable.batch_asset_events,
+        }
+
+    @serialize_timetable.register
+    def _(self, timetable: EventTriggeredTimetable) -> dict[str, Any]:
+        return {
+            "event_subscriptions": [
+                encode_event_subscription(subscription) for subscription in timetable.event_subscriptions
+            ],
         }
 
     @serialize_timetable.register

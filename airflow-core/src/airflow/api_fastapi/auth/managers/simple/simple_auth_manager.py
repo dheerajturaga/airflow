@@ -57,6 +57,7 @@ if TYPE_CHECKING:
         ConnectionDetails,
         DagAccessEntity,
         DagDetails,
+        EventDetails,
         PoolDetails,
         VariableDetails,
     )
@@ -305,6 +306,20 @@ class SimpleAuthManager(BaseAuthManager[SimpleAuthManagerUser]):
         method: ResourceMethod,
         user: SimpleAuthManagerUser,
         details: AssetAliasDetails | None = None,
+    ) -> bool:
+        return self._is_authorized(
+            method=method,
+            allow_get_role=SimpleAuthManagerRole.VIEWER,
+            allow_role=SimpleAuthManagerRole.OP,
+            user=user,
+        )
+
+    def is_authorized_event(
+        self,
+        *,
+        method: ResourceMethod,
+        user: SimpleAuthManagerUser,
+        details: EventDetails | None = None,
     ) -> bool:
         return self._is_authorized(
             method=method,

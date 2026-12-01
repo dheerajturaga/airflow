@@ -30,8 +30,10 @@ import { RunTypeIcon } from "src/components/RunTypeIcon";
 import { StateBadge } from "src/components/StateBadge";
 import { TeamName } from "src/components/TeamName";
 import Time from "src/components/Time";
+import { TriggeringEventLinks } from "src/components/TriggeringEventLinks";
 
 import { useShowTeam } from "src/hooks/useShowTeam";
+import { useTriggeringEvents } from "src/queries/useTriggeringEvents";
 import { hasDagRunConfig, isStatePending, useAutoRefresh, useDurationFormat } from "src/utils";
 
 export const Details = () => {
@@ -51,6 +53,8 @@ export const Details = () => {
   );
 
   const { data: dagRunStats } = useDagRunServiceGetDagRunStats({ dagId, dagRunId: runId });
+
+  const triggeringEvents = useTriggeringEvents({ dagId, dagRunId: runId, runType: dagRun?.run_type });
 
   const showTeam = useShowTeam(dagRun?.team_name);
 
@@ -179,6 +183,14 @@ export const Details = () => {
           <Table.Cell>{translate("dagRun.triggeredBy")}</Table.Cell>
           <Table.Cell>{dagRun.triggered_by}</Table.Cell>
         </Table.Row>
+        {triggeringEvents.length === 0 ? undefined : (
+          <Table.Row>
+            <Table.Cell>{translate("dagRun.triggeringEvent")}</Table.Cell>
+            <Table.Cell>
+              <TriggeringEventLinks events={triggeringEvents} />
+            </Table.Cell>
+          </Table.Row>
+        )}
         <Table.Row>
           <Table.Cell>{translate("dagRun.triggeringUser")}</Table.Cell>
           <Table.Cell>{dagRun.triggering_user_name}</Table.Cell>

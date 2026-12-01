@@ -150,6 +150,7 @@ describe("PausedDagOptions", () => {
         "operator_triggered",
         "asset_triggered",
         "asset_materialization",
+        "event_triggered",
       ],
       isPaused: true,
     },
@@ -227,7 +228,14 @@ describe("PausedDagOptions", () => {
       expect(getDagRuns).toHaveBeenCalledTimes(1);
       expect(getDagRuns).toHaveBeenCalledWith(
         expect.objectContaining({
-          runType: ["scheduled", "manual", "operator_triggered", "asset_triggered", "asset_materialization"],
+          runType: [
+            "scheduled",
+            "manual",
+            "operator_triggered",
+            "asset_triggered",
+            "asset_materialization",
+            "event_triggered",
+          ],
         }),
       );
     },

@@ -34,7 +34,16 @@ type Props = {
   readonly statusBadge?: ReactNode;
   readonly subTitle?: ReactNode | string;
   readonly title: ReactNode | string;
-  readonly type: "asset" | "dag" | "dagBundle" | "dagRun" | "task" | "taskGroup" | "taskInstance" | "trigger";
+  readonly type:
+    | "asset"
+    | "dag"
+    | "dagBundle"
+    | "dagRun"
+    | "event"
+    | "task"
+    | "taskGroup"
+    | "taskInstance"
+    | "trigger";
 };
 
 export const HeaderCard = ({ actions, icon, state, stats, statusBadge, subTitle, title, type }: Props) => {

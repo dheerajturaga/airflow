@@ -326,6 +326,7 @@ def ti_run(
                 .options(
                     joinedload(DR.consumed_asset_events).selectinload(AssetEvent.asset),
                     joinedload(DR.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+                    joinedload(DR.triggering_events),
                     *eager_load_teams(DR.dag_model),
                     *dag_tag_options,
                 )

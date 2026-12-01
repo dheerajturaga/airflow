@@ -435,6 +435,33 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "event.received"
+    description: "Number of events stored by ``EventManager.register_event``; duplicate deliveries
+    are not counted"
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "event.duplicate"
+    description: "Number of event deliveries ignored because an event with the same ``source`` and
+    ``dedup_key`` was already stored"
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "event.triggered_dagruns"
+    description: "Number of Dag runs triggered by an event. Metric with team_name tagging in multi-team mode."
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "event.expired"
+    description: "Number of events deleted by the scheduler because they were older than
+    ``[events] retention_days``"
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "deadline_alerts.deadline_created"
     description: "Number of deadline alerts created for a Dag run"
     type: "counter"

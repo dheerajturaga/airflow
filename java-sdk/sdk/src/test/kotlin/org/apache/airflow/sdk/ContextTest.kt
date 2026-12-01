@@ -224,6 +224,30 @@ class ContextTest {
   }
 
   @Test
+  fun fromMapsARunStartedByAnEvent() {
+    val ti =
+      org.apache.airflow.sdk.execution.comm.TaskInstance().apply {
+        dagId = "d"
+        runId = "r"
+        taskId = "t"
+        tryNumber = 1
+      }
+    val commDagRun =
+      org.apache.airflow.sdk.execution.comm.DagRun().apply {
+        dagId = "d"
+        runId = "r"
+        runType = org.apache.airflow.sdk.execution.comm.DagRun.DagRunType.EVENT_TRIGGERED
+      }
+    val request =
+      StartupDetails().apply {
+        this.ti = ti
+        tiContext = TIRunContext().apply { dagRun = commDagRun }
+      }
+
+    Assertions.assertEquals(DagRunType.EVENT_TRIGGERED, Context.from(request).dagRun.runType)
+  }
+
+  @Test
   fun fromToleratesUnparseableAndUnexpectedValues() {
     val ti =
       org.apache.airflow.sdk.execution.comm.TaskInstance().apply {

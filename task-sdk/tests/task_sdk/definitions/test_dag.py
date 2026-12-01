@@ -29,6 +29,8 @@ from airflow.sdk import (
     DAG,
     Asset,
     Context,
+    EventSubscription,
+    EventTriggeredTimetable,
     Label,
     Param,
     PartitionedAtRuntime,
@@ -687,6 +689,101 @@ def test_allowed_run_types_uses_asset_triggered_behavior():
             schedule=CustomAssetTriggeredTimetable(),
             allowed_run_types=[DagRunType.MANUAL],
         )
+
+
+def test_event_subscription_schedule_creates_event_timetable():
+    subscription = EventSubscription(source="github", type="pull_request.labeled")
+    dag = DAG("event-dag", schedule=subscription)
+    assert isinstance(dag.timetable, EventTriggeredTimetable)
+    assert dag.timetable.event_subscriptions == [subscription]
+
+
+@pytest.mark.parametrize("collection_type", [list, tuple])
+def test_event_subscription_collection_schedule_creates_event_timetable(collection_type):
+    subscriptions = [
+        EventSubscription(source="github", type="pull_request.labeled"),
+        EventSubscription(source="github", type="pull_request.synchronize"),
+    ]
+    dag = DAG("event-dag", schedule=collection_type(subscriptions))
+    assert isinstance(dag.timetable, EventTriggeredTimetable)
+    assert dag.timetable.event_subscriptions == subscriptions
+
+
+def test_event_subscription_set_schedule_creates_event_timetable():
+    subscriptions = {
+        EventSubscription(source="github", type="pull_request.labeled"),
+        EventSubscription(source="github", type="pull_request.synchronize"),
+    }
+    dag = DAG("event-dag", schedule=subscriptions)
+    assert isinstance(dag.timetable, EventTriggeredTimetable)
+    assert set(dag.timetable.event_subscriptions) == subscriptions
+
+
+def test_dag_decorator_accepts_event_subscription_schedule():
+    subscription = EventSubscription(source="github", type="pull_request.labeled")
+
+    @dag_decorator(schedule=subscription)
+    def deploy_preview(): ...
+
+    dag = deploy_preview()
+    assert isinstance(dag.timetable, EventTriggeredTimetable)
+    assert dag.timetable.event_subscriptions == [subscription]
+
+
+@pytest.mark.parametrize(
+    ("schedule", "message"),
+    [
+        pytest.param(
+            [Asset("a"), EventSubscription(source="github", type="pull_request.labeled")],
+            "'schedule' cannot mix assets and event subscriptions",
+            id="asset_then_subscription",
+        ),
+        pytest.param(
+            [EventSubscription(source="github", type="pull_request.labeled"), Asset("a")],
+            "'schedule' cannot mix assets and event subscriptions",
+            id="subscription_then_asset",
+        ),
+        pytest.param(
+            [EventSubscription(source="github", type="pull_request.labeled"), "0 * * * *"],
+            "All elements in 'schedule' should be either assets (including asset references "
+            "and asset aliases) or event subscriptions",
+            id="subscription_then_cron_expression",
+        ),
+    ],
+)
+def test_schedule_collection_rejects_mixed_members(schedule, message):
+    with pytest.raises(ValueError, match=re.escape(message)):
+        DAG("mixed-schedule", schedule=schedule)
+
+
+def test_allowed_run_types_event_triggered_missing_with_event_schedule():
+    with pytest.raises(ValueError, match="allowed_run_types must include EVENT_TRIGGERED"):
+        DAG(
+            "test-allowed-event",
+            schedule=EventSubscription(source="github", type="pull_request.labeled"),
+            allowed_run_types=[DagRunType.MANUAL],
+        )
+
+
+def test_allowed_run_types_uses_event_triggered_behavior():
+    class CustomEventTriggeredTimetable(BaseTimetable):
+        event_triggered = True
+
+    with pytest.raises(ValueError, match="allowed_run_types must include EVENT_TRIGGERED"):
+        DAG(
+            "test-allowed-custom-event",
+            schedule=CustomEventTriggeredTimetable(),
+            allowed_run_types=[DagRunType.MANUAL],
+        )
+
+
+def test_allowed_run_types_accepts_event_triggered_with_event_schedule():
+    dag = DAG(
+        "test-allowed-event-ok",
+        schedule=EventSubscription(source="github", type="pull_request.labeled"),
+        allowed_run_types=[DagRunType.EVENT_TRIGGERED],
+    )
+    assert dag.allowed_run_types == frozenset([DagRunType.EVENT_TRIGGERED])
 
 
 def test__tags_mutable():

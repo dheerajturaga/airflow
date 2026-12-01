@@ -883,7 +883,7 @@ not schedule task instances, although you can trigger manual runs. When a Dag is
 allowed to complete and downstream tasks remain in the ``scheduled`` state until the Dag is unpaused.
 
 You can also drain a Dag before pausing it. Draining stops the scheduler from creating new Dag runs --
-scheduled and asset-triggered alike -- while letting already queued or running Dag runs continue to schedule
+scheduled, asset-triggered and event-triggered alike -- while letting already queued or running Dag runs continue to schedule
 tasks. As with a paused Dag, you can still trigger runs explicitly. After the outstanding Dag runs finish,
 the scheduler automatically changes the Dag to paused. A backfill started while the Dag is draining extends
 the drain until its Dag runs have been created and finished. While a Dag is draining, you can cancel the drain
@@ -893,8 +893,8 @@ A manual run, backfill or asset materialization on a paused Dag can drain the Da
 Choose **Drain** under **Dag is paused** in the UI form, or set ``drain_dag`` to ``true`` in the REST API
 request. This changes the whole Dag, not only the new run: unfinished Dag runs can start or resume, except
 those held by paused backfills. Paused backfills remain paused, and their unfinished runs prevent draining
-from completing until those backfills are resumed and their runs finish. The scheduler creates no scheduled
-or asset-triggered Dag runs, and the Dag pauses again once all unfinished runs finish. The Dag starts draining
+from completing until those backfills are resumed and their runs finish. The scheduler creates no scheduled,
+asset-triggered or event-triggered Dag runs, and the Dag pauses again once all unfinished runs finish. The Dag starts draining
 in the same transaction that creates the run, so if the run is rejected, the Dag stays paused. Setting ``drain_dag`` on an
 active Dag drains it the same way, so the Dag also ends up paused. Because it changes the Dag's scheduling
 state, ``drain_dag`` requires the same permission as pausing the Dag, in addition to the permission to create

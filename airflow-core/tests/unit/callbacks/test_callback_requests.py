@@ -17,13 +17,18 @@
 from __future__ import annotations
 
 import uuid
+from typing import NamedTuple
+from unittest import mock
 
 import pytest
 from pydantic import TypeAdapter
+from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from airflow._shared.timezones import timezone
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     DagRun as DRDataModel,
+    EventDagRunReference,
     TaskInstance as TIDataModel,
     TIRunContext,
     task_instance_to_runtime,
@@ -36,11 +41,68 @@ from airflow.callbacks.callback_requests import (
     TaskCallbackRequest,
 )
 from airflow.models import DagRun
+from airflow.models.asset import AssetEvent, AssetModel
+from airflow.models.event import Event
 from airflow.models.taskinstance import TaskInstance
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
-from airflow.utils.state import State, TaskInstanceState
+from airflow.utils.session import create_session
+from airflow.utils.state import DagRunState, State, TaskInstanceState
+from airflow.utils.types import DagRunTriggeredByType, DagRunType
+
+from tests_common.test_utils.db import clear_db_assets, clear_db_events, clear_db_runs
 
 pytestmark = pytest.mark.db_test
+
+
+class StoredRun(NamedTuple):
+    """What the callback context of a stored Dag run has to carry."""
+
+    id: int
+    asset_uri: str
+    triggering_events: list[EventDagRunReference]
+
+
+def _clear_run_tables():
+    clear_db_runs()
+    clear_db_events()
+    clear_db_assets()
+
+
+@pytest.fixture
+def stored_run(session):
+    """Commit a Dag run that an event started and that consumed an asset event; nothing of it stays loaded."""
+    _clear_run_tables()
+    asset = AssetModel(name="callback-asset", uri="test://callback-asset")
+    event = Event(
+        source="github",
+        type="pull_request.labeled",
+        dedup_key="delivery-1",
+        keys={"repo": "apache/airflow"},
+        payload={"pull_request": {"number": 42}},
+        occurred_at=timezone.datetime(2026, 11, 19, 11, 59),
+        received_at=timezone.datetime(2026, 11, 19, 12),
+    )
+    dag_run = DagRun(
+        dag_id="callback_dag",
+        run_id="event_triggered__callback",
+        run_type=DagRunType.EVENT_TRIGGERED,
+        triggered_by=DagRunTriggeredByType.EVENT,
+        run_after=event.received_at,
+        state=DagRunState.RUNNING,
+    )
+    session.add_all([asset, event, dag_run])
+    session.flush()
+    dag_run.consumed_asset_events.append(AssetEvent(asset_id=asset.id))
+    dag_run.triggering_events.append(event)
+    session.commit()
+    stored = StoredRun(
+        id=dag_run.id, asset_uri=asset.uri, triggering_events=[EventDagRunReference.model_validate(event)]
+    )
+    session.expunge_all()
+
+    yield stored
+
+    _clear_run_tables()
 
 
 class TestCallbackRequest:
@@ -294,6 +356,41 @@ class TestDagRunContext:
         # Relationship should be normalized to a safe iterable.
         assert events is not None
         assert isinstance(events, list)
+
+    def test_dagrun_context_attached_triggering_events(self, session, stored_run):
+        """DagRunContext should carry the events that started a DagRun attached to a session."""
+        dag_run = session.get(DagRun, stored_run.id)
+
+        context = DagRunContext(dag_run=dag_run, last_ti=None)
+
+        assert context.dag_run.triggering_events == stored_run.triggering_events
+
+    @pytest.mark.parametrize(
+        "asset_events_loaded",
+        [pytest.param(False, id="nothing_loaded"), pytest.param(True, id="asset_events_loaded")],
+    )
+    @mock.patch("airflow.utils.session.create_session", autospec=True, side_effect=create_session)
+    def test_dagrun_context_detached_events_are_reloaded_together(
+        self, mock_create_session, asset_events_loaded, session, stored_run
+    ):
+        """
+        DagRunContext should reload a detached DagRun once for both kinds of events,
+        also when only its triggering events cannot be read.
+        """
+        query = select(DagRun).where(DagRun.id == stored_run.id)
+        if asset_events_loaded:
+            query = query.options(
+                selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.asset),
+                selectinload(DagRun.consumed_asset_events).selectinload(AssetEvent.source_aliases),
+            )
+        dag_run = session.scalar(query)
+        session.expunge_all()
+
+        context = DagRunContext(dag_run=dag_run, last_ti=None)
+
+        assert context.dag_run.triggering_events == stored_run.triggering_events
+        assert [event.asset.uri for event in context.dag_run.consumed_asset_events] == [stored_run.asset_uri]
+        mock_create_session.assert_called_once_with()
 
 
 class TestDagCallbackRequestWithContext:

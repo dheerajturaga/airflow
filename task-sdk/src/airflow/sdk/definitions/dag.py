@@ -49,8 +49,10 @@ from airflow.sdk.definitions._internal.types import NOTSET, ArgNotSet, is_arg_se
 from airflow.sdk.definitions.asset import AssetAll, BaseAsset
 from airflow.sdk.definitions.context import Context
 from airflow.sdk.definitions.deadline import DeadlineAlert
+from airflow.sdk.definitions.event import EventSubscription
 from airflow.sdk.definitions.param import DagParam, ParamsDict
 from airflow.sdk.definitions.timetables.assets import AssetTriggeredTimetable
+from airflow.sdk.definitions.timetables.event_subscription import EventTriggeredTimetable
 from airflow.sdk.definitions.timetables.simple import ContinuousTimetable, NullTimetable, OnceTimetable
 from airflow.sdk.exceptions import (
     AirflowDagCycleException,
@@ -111,7 +113,15 @@ FINISHED_STATES = frozenset(
 DagStateChangeCallback = Callable[[Context], None]
 ScheduleInterval = None | str | timedelta | relativedelta
 
-ScheduleArg = Union[ScheduleInterval, BaseTimetable, "CoreTimetable", BaseAsset, Collection[BaseAsset]]
+ScheduleArg = Union[
+    ScheduleInterval,
+    BaseTimetable,
+    "CoreTimetable",
+    BaseAsset,
+    Collection[BaseAsset],
+    EventSubscription,
+    Collection[EventSubscription],
+]
 
 
 _DAG_HASH_ATTRS = frozenset(
@@ -357,7 +367,8 @@ class DAG:
     :param description: The description for the DAG to e.g. be shown on the webserver
     :param schedule: If provided, this defines the rules according to which DAG
         runs are scheduled. Possible values include a cron expression string,
-        timedelta object, Timetable, or list of Asset objects.
+        timedelta object, Timetable, list of Asset objects, or an EventSubscription
+        (or list of them) to start a run for every matching event.
         See also :external:doc:`howto/timetable`.
     :param start_date: The timestamp from which the scheduler will
         attempt to backfill. If this is not provided, backfilling must be done
@@ -663,6 +674,11 @@ class DAG:
                 raise ValueError(
                     "allowed_run_types must include ASSET_TRIGGERED when the Dag is scheduled by assets"
                 )
+        elif self.timetable.event_triggered:
+            if DagRunType.EVENT_TRIGGERED not in allowed_run_types:
+                raise ValueError(
+                    "allowed_run_types must include EVENT_TRIGGERED when the Dag is scheduled by events"
+                )
         elif self.timetable.can_be_scheduled:
             if DagRunType.SCHEDULED not in allowed_run_types:
                 raise ValueError(
@@ -695,10 +711,19 @@ class DAG:
             return schedule
         if isinstance(schedule, BaseAsset):
             return AssetTriggeredTimetable(schedule)
+        if isinstance(schedule, EventSubscription):
+            return EventTriggeredTimetable([schedule])
         if isinstance(schedule, Collection) and not isinstance(schedule, str):
+            subscriptions = [x for x in schedule if isinstance(x, EventSubscription)]
+            if subscriptions:
+                if len(subscriptions) == len(schedule):
+                    return EventTriggeredTimetable(subscriptions)
+                if any(isinstance(x, BaseAsset) for x in schedule):
+                    raise ValueError("'schedule' cannot mix assets and event subscriptions")
             if not all(isinstance(x, BaseAsset) for x in schedule):
                 raise ValueError(
-                    "All elements in 'schedule' should be either assets, asset references, or asset aliases"
+                    "All elements in 'schedule' should be either assets (including asset references "
+                    "and asset aliases) or event subscriptions"
                 )
             return AssetTriggeredTimetable(AssetAll(*schedule))
         return _create_timetable(schedule, instance.timezone)

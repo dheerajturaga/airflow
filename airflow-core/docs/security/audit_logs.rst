@@ -276,6 +276,10 @@ User Action Events
 - ``get_dag_asset_queued_event``: User retrieved specific DAG asset queued event
 - ``delete_dag_asset_queued_event``: User deleted specific DAG asset queued event
 
+**Event operations**:
+
+- ``create_event``: User sent an event to ``POST /api/v2/events``
+
 **Backfill operations**:
 
 - ``get_backfill``: User retrieved backfill information

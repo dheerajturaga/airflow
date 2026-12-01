@@ -512,6 +512,9 @@ type DagRun struct {
 	// TeamName corresponds to the JSON schema field "team_name".
 	TeamName interface{} `msgpack:"team_name,omitempty"`
 
+	// TriggeringEvents corresponds to the JSON schema field "triggering_events".
+	TriggeringEvents []EventDagRunReference `msgpack:"triggering_events,omitempty"`
+
 	// TriggeringUserName corresponds to the JSON schema field "triggering_user_name".
 	TriggeringUserName interface{} `msgpack:"triggering_user_name,omitempty"`
 }
@@ -608,6 +611,9 @@ type DagRunResult struct {
 	// TeamName corresponds to the JSON schema field "team_name".
 	TeamName interface{} `msgpack:"team_name,omitempty"`
 
+	// TriggeringEvents corresponds to the JSON schema field "triggering_events".
+	TriggeringEvents *TriggeringEvents `msgpack:"triggering_events,omitempty"`
+
 	// TriggeringUserName corresponds to the JSON schema field "triggering_user_name".
 	TriggeringUserName interface{} `msgpack:"triggering_user_name,omitempty"`
 
@@ -636,6 +642,7 @@ type DagRunType string
 const DagRunTypeAssetMaterialization DagRunType = "asset_materialization"
 const DagRunTypeAssetTriggered DagRunType = "asset_triggered"
 const DagRunTypeBackfill DagRunType = "backfill"
+const DagRunTypeEventTriggered DagRunType = "event_triggered"
 const DagRunTypeManual DagRunType = "manual"
 const DagRunTypeOperatorTriggered DagRunType = "operator_triggered"
 const DagRunTypeScheduled DagRunType = "scheduled"
@@ -807,6 +814,30 @@ const ErrorTypeTASKSTORENOTFOUND ErrorType = "TASK_STORE_NOT_FOUND"
 const ErrorTypeVARIABLENOTFOUND ErrorType = "VARIABLE_NOT_FOUND"
 const ErrorTypeXCOMBACKENDERROR ErrorType = "XCOM_BACKEND_ERROR"
 const ErrorTypeXCOMNOTFOUND ErrorType = "XCOM_NOT_FOUND"
+
+// Schema for the Event model used in DagRun.
+type EventDagRunReference struct {
+	// ID corresponds to the JSON schema field "id".
+	ID int `msgpack:"id"`
+
+	// Keys corresponds to the JSON schema field "keys".
+	Keys Keys `msgpack:"keys"`
+
+	// OccurredAt corresponds to the JSON schema field "occurred_at".
+	OccurredAt *Time `msgpack:"occurred_at"`
+
+	// Payload corresponds to the JSON schema field "payload".
+	Payload Payload `msgpack:"payload"`
+
+	// ReceivedAt corresponds to the JSON schema field "received_at".
+	ReceivedAt Time `msgpack:"received_at"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source string `msgpack:"source"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type"`
+}
 
 // A task in another Dag that clearing the reporting task also clears, as resolved
 // when it ran.
@@ -1323,6 +1354,8 @@ type InactiveAssetsResult struct {
 
 type JsonValue interface{}
 
+type Keys map[string]string
+
 // Lazily build information from the serialized DAG structure.
 //
 // An object that will present "enough" of the DAG like interface to update DAG db
@@ -1423,6 +1456,8 @@ type OutletEvents []map[string]interface{}
 type Params map[string]interface{}
 
 type ParamsInput map[string]interface{}
+
+type Payload map[string]JsonValue
 
 type PrevSuccessfulDagRunResult struct {
 	// DataIntervalEnd corresponds to the JSON schema field "data_interval_end".
@@ -1884,40 +1919,23 @@ type TaskInstance struct {
 	TryNumber int `msgpack:"try_number"`
 }
 
-type Warnings []interface{}
-
-type TriggerKwargs map[string]interface{}
-
-type VersionData map[string]interface{}
-
 type TaskInstanceState string
 
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
+const TaskInstanceStateFailed TaskInstanceState = "failed"
+const TaskInstanceStateQueued TaskInstanceState = "queued"
+const TaskInstanceStateRemoved TaskInstanceState = "removed"
+const TaskInstanceStateRestarting TaskInstanceState = "restarting"
+const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
 const TaskInstanceStateSkipped TaskInstanceState = "skipped"
-const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
+const TaskInstanceStateSuccess TaskInstanceState = "success"
 const TaskInstanceStateUpForReschedule TaskInstanceState = "up_for_reschedule"
 const TaskInstanceStateUpForRetry TaskInstanceState = "up_for_retry"
-
-const TaskInstanceStateFailed TaskInstanceState = "failed"
-const TaskInstanceStateRestarting TaskInstanceState = "restarting"
-const TaskInstanceStateSuccess TaskInstanceState = "success"
-const TaskInstanceStateRunning TaskInstanceState = "running"
+const TaskInstanceStateUpstreamFailed TaskInstanceState = "upstream_failed"
 
 type TaskOutlets []AssetProfile
-
-const TaskInstanceStateQueued TaskInstanceState = "queued"
-const TaskInstanceStateScheduled TaskInstanceState = "scheduled"
-const TaskInstanceStateRemoved TaskInstanceState = "removed"
-
-// Variable schema for responses with fields that are needed for Runtime.
-type VariableResponse struct {
-	// Key corresponds to the JSON schema field "key".
-	Key string `msgpack:"key"`
-
-	// Value corresponds to the JSON schema field "value".
-	Value string `msgpack:"value"`
-}
 
 // Response containing the first reschedule date for a task instance.
 type TaskRescheduleStartDate struct {
@@ -1927,12 +1945,6 @@ type TaskRescheduleStartDate struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
-
-type TaskStateState string
-
-const TaskStateStateFailed TaskStateState = "failed"
-const TaskStateStateSkipped TaskStateState = "skipped"
-const TaskStateStateRemoved TaskStateState = "removed"
 
 // Update a task's state.
 //
@@ -1959,6 +1971,31 @@ type TaskState struct {
 	// Type corresponds to the JSON schema field "type".
 	Type string `msgpack:"type,omitempty"`
 }
+
+type TaskStateState string
+
+const TaskStateStateFailed TaskStateState = "failed"
+
+// Variable schema for responses with fields that are needed for Runtime.
+type VariableResponse struct {
+	// Key corresponds to the JSON schema field "key".
+	Key string `msgpack:"key"`
+
+	// Value corresponds to the JSON schema field "value".
+	Value string `msgpack:"value"`
+}
+
+type TriggeringEvents []EventDagRunReference
+
+type Warnings []interface{}
+
+const TaskStateStateRemoved TaskStateState = "removed"
+
+type VersionData map[string]interface{}
+
+type TriggerKwargs map[string]interface{}
+
+const TaskStateStateSkipped TaskStateState = "skipped"
 
 // Response to GetTaskStateStore; wraps the generated API response for supervisor
 // to worker comms.

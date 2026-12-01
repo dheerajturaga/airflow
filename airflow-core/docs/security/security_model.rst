@@ -874,6 +874,29 @@ The "Trigger Dag" permission only affects triggering dags manually via the UI or
 triggering Dags via Assets. Dag authors explicitly allow for specific assets to trigger the Dags and
 they give anyone who has capability to create those assets to trigger the Dags via Assets.
 
+Triggering Dags via Events
+--------------------------
+
+Triggering Dags via Events is a feature that allows an event sent to ``POST /api/v2/events`` to trigger the
+Dags that subscribe to it, as described in :doc:`/authoring-and-scheduling/events`. As with assets, the
+"Trigger Dag" permission does not affect it: Dag authors explicitly allow events to trigger their Dags by
+subscribing to them, and anyone who has the permission to create events can trigger every Dag that
+subscribes, and can fill the conf of the run from the payload of the event as far as the subscription maps
+it. The permission to create events is not scoped to a Dag, a source of events or a team.
+
+The permission to read events is not scoped either. As with the audit log permission, a user who has it can
+read every event with its keys and its payload, whatever Dags or teams that user has access to. That
+includes the data that a subscription copies into the conf of a Dag the user cannot read. The permission to
+create events also returns a stored event, with its keys and payload, to a caller that repeats the source
+and the dedup key of that event. See :ref:`events-permissions` and :ref:`events-multi-team`.
+
+The keys and the payload of an event, and the run conf that a subscription fills from them, come from
+systems outside Airflow. They are non-sanitized input in the sense of :ref:`capabilities-of-dag-authors`:
+Dag authors must not build shell commands, SQL statements or template source from them without sanitizing
+them first.
+API responses mask the values of payload entries whose names look sensitive, but the stored payload is not
+changed, and tasks and listeners receive it as it was sent.
+
 
 Responsibilities of Deployment Managers
 ---------------------------------------

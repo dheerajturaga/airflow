@@ -75,6 +75,19 @@ class AssetAliasDetails:
 
 
 @dataclass
+class EventDetails:
+    """
+    Represents the details of an event.
+
+    Both fields are reserved for per-source permissions and are not set yet: events are authorized
+    as one resource, so ``POST /api/v2/events`` passes an empty ``EventDetails``.
+    """
+
+    source: str | None = None
+    type: str | None = None
+
+
+@dataclass
 class PoolDetails:
     """Represents the details of a pool."""
 

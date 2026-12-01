@@ -58,11 +58,14 @@ __all__ = [
     "DeltaDataIntervalTimetable",
     "DeltaTriggerTimetable",
     "EdgeModifier",
+    "EventSubscription",
+    "EventTriggeredTimetable",
     "EventsTimetable",
     "ExceptionRetryPolicy",
     "ExternalClearTarget",
     "FanOutMapper",
     "FixedKeyMapper",
+    "FromRun",
     "HourWindow",
     "IdentityMapper",
     "Label",
@@ -178,6 +181,7 @@ if TYPE_CHECKING:
     from airflow.sdk.definitions.decorators import result, setup, task, teardown
     from airflow.sdk.definitions.decorators.task_group import task_group
     from airflow.sdk.definitions.edges import EdgeModifier, Label
+    from airflow.sdk.definitions.event import EventSubscription, FromRun
     from airflow.sdk.definitions.external_clear import ExternalClearTarget
     from airflow.sdk.definitions.loop import LoopDecision
     from airflow.sdk.definitions.param import Param, ParamsDict
@@ -231,6 +235,7 @@ if TYPE_CHECKING:
         PartitionedAssetTimetable,
         PartitionedAtRuntime,
     )
+    from airflow.sdk.definitions.timetables.event_subscription import EventTriggeredTimetable
     from airflow.sdk.definitions.timetables.events import EventsTimetable
     from airflow.sdk.definitions.timetables.interval import (
         CronDataIntervalTimetable,
@@ -292,11 +297,14 @@ __lazy_imports: dict[str, tuple[str, str]] = {
     "DeltaDataIntervalTimetable": (".definitions.timetables.interval", "DeltaDataIntervalTimetable"),
     "DeltaTriggerTimetable": (".definitions.timetables.trigger", "DeltaTriggerTimetable"),
     "EdgeModifier": (".definitions.edges", "EdgeModifier"),
+    "EventSubscription": (".definitions.event", "EventSubscription"),
+    "EventTriggeredTimetable": (".definitions.timetables.event_subscription", "EventTriggeredTimetable"),
     "EventsTimetable": (".definitions.timetables.events", "EventsTimetable"),
     "ExceptionRetryPolicy": (".definitions.retry_policy", "ExceptionRetryPolicy"),
     "ExternalClearTarget": (".definitions.external_clear", "ExternalClearTarget"),
     "FanOutMapper": (".definitions.partition_mappers.temporal", "FanOutMapper"),
     "FixedKeyMapper": (".definitions.partition_mappers.fixed_key", "FixedKeyMapper"),
+    "FromRun": (".definitions.event", "FromRun"),
     "HourWindow": (".definitions.partition_mappers.window", "HourWindow"),
     "IdentityMapper": (".definitions.partition_mappers.identity", "IdentityMapper"),
     "Label": (".definitions.edges", "Label"),

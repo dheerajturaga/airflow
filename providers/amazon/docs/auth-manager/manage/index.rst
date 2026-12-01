@@ -176,6 +176,8 @@ This is equivalent to the :doc:`Viewer role in Flask AppBuilder <apache-airflow-
       Airflow::Action::"AssetAlias.LIST",
       Airflow::Action::"Backfill.GET",
       Airflow::Action::"Backfill.LIST",
+      Airflow::Action::"Event.GET",
+      Airflow::Action::"Event.LIST",
       Airflow::Action::"View.GET"
     ],
     resource
@@ -206,10 +208,13 @@ This is equivalent to the :doc:`User role in Flask AppBuilder <apache-airflow-pr
       Airflow::Action::"Variable.LIST",
       Airflow::Action::"Asset.GET",
       Airflow::Action::"Asset.LIST",
+      Airflow::Action::"Event.GET",
+      Airflow::Action::"Event.LIST",
       Airflow::Action::"View.GET",
       Airflow::Action::"Dag.POST",
       Airflow::Action::"Dag.PUT",
-      Airflow::Action::"Dag.DELETE"
+      Airflow::Action::"Dag.DELETE",
+      Airflow::Action::"Event.POST"
     ],
     resource
   );
@@ -239,6 +244,8 @@ This is equivalent to the :doc:`Op role in Flask AppBuilder <apache-airflow-prov
       Airflow::Action::"Variable.LIST",
       Airflow::Action::"Asset.GET",
       Airflow::Action::"Asset.LIST",
+      Airflow::Action::"Event.GET",
+      Airflow::Action::"Event.LIST",
       Airflow::Action::"View.GET",
       Airflow::Action::"Dag.POST",
       Airflow::Action::"Dag.PUT",
@@ -254,6 +261,7 @@ This is equivalent to the :doc:`Op role in Flask AppBuilder <apache-airflow-prov
       Airflow::Action::"Variable.DELETE",
       Airflow::Action::"Asset.POST",
       Airflow::Action::"Asset.DELETE",
+      Airflow::Action::"Event.POST",
       Airflow::Action::"Backfill.POST",
       Airflow::Action::"Backfill.PUT"
     ],

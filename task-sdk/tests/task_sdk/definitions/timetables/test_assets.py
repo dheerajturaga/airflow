@@ -23,9 +23,12 @@ import pytest
 from airflow.sdk import (
     DAG,
     Asset,
+    AssetAndTimeSchedule,
     AssetOrTimeSchedule,
     AssetTriggeredTimetable,
     DayWindow,
+    EventSubscription,
+    EventTriggeredTimetable,
     IdentityMapper,
     PartitionedAssetTimetable,
     RollupMapper,
@@ -164,3 +167,12 @@ def test_custom_asset_condition_requires_batching():
 
     with pytest.raises(AirflowTimetableInvalid, match="batch_asset_events=True"):
         AssetTriggeredTimetable(condition, batch_asset_events=False).validate()
+
+
+@pytest.mark.parametrize("timetable_type", [AssetOrTimeSchedule, AssetAndTimeSchedule])
+def test_asset_time_schedules_reject_nested_event_triggered_timetable(timetable_type):
+    inner = EventTriggeredTimetable([EventSubscription(source="github", type="push")])
+    dag = DAG("event-in-asset-schedule", schedule=timetable_type(timetable=inner, assets=[Asset("a")]))
+
+    with pytest.raises(AirflowTimetableInvalid, match="Cannot nest an event-triggered timetable"):
+        dag.validate()

@@ -25,6 +25,11 @@ predefined time-based schedules.
 This is particularly useful in modern data architectures where workflows need to react to real-time data changes,
 messages, or system signals.
 
+.. seealso::
+
+    :doc:`events` describes events that producers send to Airflow through the REST API. They start Dag runs
+    without an asset. This page is about asset watchers, which turn external messages into asset events.
+
 By using assets, as described in :doc:`asset-scheduling`, you can configure Dags to start execution when specific external events
 occur. Assets provide a mechanism to establish dependencies between external events and Dag execution, ensuring that
 workflows react dynamically to changes in the external environment.

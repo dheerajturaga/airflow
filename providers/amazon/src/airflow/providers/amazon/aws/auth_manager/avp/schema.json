@@ -273,6 +273,24 @@
                     }
                 }
             },
+            "Event.GET": {
+                "appliesTo": {
+                    "principalTypes": ["User"],
+                    "resourceTypes": ["Event"]
+                }
+            },
+            "Event.LIST": {
+                "appliesTo": {
+                    "principalTypes": ["User"],
+                    "resourceTypes": ["Event"]
+                }
+            },
+            "Event.POST": {
+                "appliesTo": {
+                    "principalTypes": ["User"],
+                    "resourceTypes": ["Event"]
+                }
+            },
             "Menu.MENU": {
                 "appliesTo": {
                     "principalTypes": ["User"],
@@ -456,6 +474,7 @@
             "Connection": {},
             "Custom": {},
             "Dag": {},
+            "Event": {},
             "Menu": {},
             "Pool": {},
             "Team": {},

@@ -59,6 +59,7 @@ GLOBAL_SCOPED_RESOURCE_NAMES = {
     KeycloakResource.ASSET.value,
     KeycloakResource.ASSET_ALIAS.value,
     KeycloakResource.CONFIGURATION.value,
+    KeycloakResource.EVENT.value,
 }
 TEAM_MENU_ITEMS = {
     MenuItem.DAGS,
@@ -69,6 +70,10 @@ TEAM_MENU_ITEMS = {
 # can read a Dag in them, so there every team role keeps the menu entry.
 if hasattr(MenuItem, "DAG_BUNDLES") and not hasattr(AccessView, "DAG_BUNDLES"):
     TEAM_MENU_ITEMS.add(MenuItem.DAG_BUNDLES)
+# Events belong to no team and every team role may list them, exactly like assets. The menu item
+# exists from Airflow 3.5.0.
+if hasattr(MenuItem, "EVENTS"):
+    TEAM_MENU_ITEMS.add(MenuItem.EVENTS)
 TEAM_ADMIN_MENU_ITEMS = TEAM_MENU_ITEMS | {
     MenuItem.CONNECTIONS,
     MenuItem.POOLS,
@@ -300,7 +305,11 @@ def _attach_default_role_permissions(
         client_uuid,
         permission_name="User",
         policy_name=_role_policy_name("User"),
-        resource_names=[KeycloakResource.DAG.value, KeycloakResource.ASSET.value],
+        resource_names=[
+            KeycloakResource.DAG.value,
+            KeycloakResource.ASSET.value,
+            KeycloakResource.EVENT.value,
+        ],
         _dry_run=_dry_run,
     )
     _attach_policy_to_resource_permission(
@@ -524,7 +533,11 @@ def _get_permissions_to_create(
             {
                 "name": "User",
                 "type": "resource-based",
-                "resources": [KeycloakResource.DAG.value, KeycloakResource.ASSET.value],
+                "resources": [
+                    KeycloakResource.DAG.value,
+                    KeycloakResource.ASSET.value,
+                    KeycloakResource.EVENT.value,
+                ],
             },
             {
                 "name": "Op",

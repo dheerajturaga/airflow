@@ -31,6 +31,7 @@ class DagRunType(enum.StrEnum):
     OPERATOR_TRIGGERED = "operator_triggered"
     ASSET_TRIGGERED = "asset_triggered"
     ASSET_MATERIALIZATION = "asset_materialization"
+    EVENT_TRIGGERED = "event_triggered"
 
     def generate_run_id(self, *, suffix: str) -> str:
         """
@@ -59,6 +60,7 @@ class DagRunTriggeredByType(enum.Enum):
     TEST = "test"  # for dag.test()
     TIMETABLE = "timetable"  # for timetable based triggering
     ASSET = "asset"  # for asset_triggered run type
+    EVENT = "event"  # for event_triggered run type
     BACKFILL = "backfill"
 
 

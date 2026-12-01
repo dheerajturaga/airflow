@@ -17,6 +17,7 @@
  * under the License.
  */
 import type { IconBaseProps } from "react-icons";
+import { FiZap } from "react-icons/fi";
 import { HiDatabase, HiLightningBolt } from "react-icons/hi";
 import { MdPlayArrow, MdOutlineSchedule } from "react-icons/md";
 import { RiArrowGoBackFill } from "react-icons/ri";
@@ -39,6 +40,8 @@ export const RunTypeIcon = ({ runType, ...rest }: Props) => {
       return <HiDatabase style={iconStyle} {...rest} />;
     case "backfill":
       return <RiArrowGoBackFill style={iconStyle} {...rest} />;
+    case "event_triggered":
+      return <FiZap style={iconStyle} {...rest} />;
     case "manual":
       return <MdPlayArrow style={iconStyle} {...rest} />;
     case "operator_triggered":

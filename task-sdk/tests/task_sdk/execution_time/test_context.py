@@ -34,6 +34,7 @@ from airflow.sdk.api.datamodels._generated import (
     AssetEventResponse,
     AssetResponse,
     DagRun,
+    EventDagRunReference,
 )
 from airflow.sdk.bases.xcom import BaseXCom
 from airflow.sdk.definitions.asset import (
@@ -103,6 +104,7 @@ from airflow.sdk.execution_time.context import (
     OutletEventAccessors,
     TaskStateStoreAccessor,
     TriggeringAssetEventsAccessor,
+    TriggeringEvent,
     VariableAccessor,
     _AssetRefResolutionMixin,
     _async_delete_variable,
@@ -867,6 +869,32 @@ TEST_ASSET = Asset(name="test_uri", uri="test://test")
 TEST_ASSET_ALIAS = AssetAlias(name="name")
 TEST_ASSET_REFS = [Asset.ref(name="test_uri"), Asset.ref(uri="test://test/")]
 TEST_INLETS = [TEST_ASSET, TEST_ASSET_ALIAS] + TEST_ASSET_REFS
+
+
+class TestTriggeringEvent:
+    @pytest.mark.parametrize("occurred_at", [None, datetime(2026, 11, 19, 12, 0, tzinfo=UTC)])
+    def test_from_reference(self, occurred_at):
+        ref = EventDagRunReference.model_validate(
+            {
+                "id": 7,
+                "source": "github",
+                "type": "pull_request.labeled",
+                "keys": {"repo": "apache/airflow", "pr_number": "42"},
+                "payload": {"pull_request": {"number": 42, "labels": ["preview"]}},
+                "occurred_at": occurred_at,
+                "received_at": "2026-11-19T12:00:05Z",
+            }
+        )
+
+        assert TriggeringEvent.from_reference(ref) == TriggeringEvent(
+            id=7,
+            source="github",
+            type="pull_request.labeled",
+            keys={"repo": "apache/airflow", "pr_number": "42"},
+            payload={"pull_request": {"number": 42, "labels": ["preview"]}},
+            occurred_at=occurred_at,
+            received_at=datetime(2026, 11, 19, 12, 0, 5, tzinfo=UTC),
+        )
 
 
 class TestOutletEventAccessors:

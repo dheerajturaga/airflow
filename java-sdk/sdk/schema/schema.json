@@ -1393,6 +1393,21 @@
           "title": "Consumed Asset Events",
           "type": "array"
         },
+        "triggering_events": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/EventDagRunReference"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Triggering Events"
+        },
         "partition_key": {
           "anyOf": [
             {
@@ -1502,7 +1517,8 @@
         "manual",
         "operator_triggered",
         "asset_triggered",
-        "asset_materialization"
+        "asset_materialization",
+        "event_triggered"
       ],
       "title": "DagRunType",
       "type": "string"
@@ -5245,6 +5261,13 @@
           "title": "Consumed Asset Events",
           "type": "array"
         },
+        "triggering_events": {
+          "items": {
+            "$ref": "#/$defs/EventDagRunReference"
+          },
+          "title": "Triggering Events",
+          "type": "array"
+        },
         "partition_key": {
           "anyOf": [
             {
@@ -5309,6 +5332,65 @@
         "partition_key"
       ],
       "title": "DagRun",
+      "type": "object"
+    },
+    "EventDagRunReference": {
+      "description": "Schema for the Event model used in DagRun.",
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "integer"
+        },
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "type": {
+          "title": "Type",
+          "type": "string"
+        },
+        "keys": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Keys",
+          "type": "object"
+        },
+        "payload": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Payload",
+          "type": "object"
+        },
+        "occurred_at": {
+          "anyOf": [
+            {
+              "format": "date-time",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "title": "Occurred At"
+        },
+        "received_at": {
+          "format": "date-time",
+          "title": "Received At",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "source",
+        "type",
+        "keys",
+        "payload",
+        "occurred_at",
+        "received_at"
+      ],
+      "title": "EventDagRunReference",
       "type": "object"
     },
     "LoopContext": {

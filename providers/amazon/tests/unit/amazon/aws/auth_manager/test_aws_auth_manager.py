@@ -28,6 +28,7 @@ from tests_common.test_utils.version_compat import (
     AIRFLOW_V_3_0_PLUS,
     AIRFLOW_V_3_2_PLUS,
     AIRFLOW_V_3_4_PLUS,
+    AIRFLOW_V_3_5_PLUS,
 )
 
 if not AIRFLOW_V_3_0_PLUS:
@@ -50,6 +51,10 @@ if AIRFLOW_V_3_2_PLUS:
     from airflow.api_fastapi.auth.managers.models.resource_details import TeamDetails
 else:
     TeamDetails = None  # type: ignore[assignment,misc]
+if AIRFLOW_V_3_5_PLUS:
+    from airflow.api_fastapi.auth.managers.models.resource_details import EventDetails
+else:
+    EventDetails = None  # type: ignore[assignment,misc]
 from airflow.api_fastapi.common.types import MenuItem
 from airflow.providers.amazon.aws.auth_manager.avp.entities import AvpEntities
 from airflow.providers.amazon.aws.auth_manager.aws_auth_manager import AwsAuthManager
@@ -319,6 +324,42 @@ class TestAwsAuthManager:
             entity_type=AvpEntities.ASSET_ALIAS,
             user=expected_user,
             entity_id=expected_entity_id,
+        )
+        assert result
+
+    @pytest.mark.parametrize(
+        ("details", "user", "expected_user", "expected_entity_id"),
+        [
+            (None, mock, ANY, None),
+            pytest.param(
+                EventDetails(source="github") if AIRFLOW_V_3_5_PLUS else None,
+                mock,
+                mock,
+                "github",
+                marks=pytest.mark.skipif(
+                    not AIRFLOW_V_3_5_PLUS, reason="EventDetails not available before Airflow 3.5.0"
+                ),
+            ),
+        ],
+    )
+    @patch.object(AwsAuthManager, "avp_facade")
+    def test_is_authorized_event(
+        self,
+        mock_avp_facade,
+        details,
+        user,
+        expected_user,
+        expected_entity_id,
+        auth_manager,
+    ):
+        is_authorized = Mock(return_value=True)
+        mock_avp_facade.is_authorized = is_authorized
+
+        method: ResourceMethod = "POST"
+        result = auth_manager.is_authorized_event(method=method, details=details, user=user)
+
+        is_authorized.assert_called_once_with(
+            method=method, entity_type=AvpEntities.EVENT, user=expected_user, entity_id=expected_entity_id
         )
         assert result
 

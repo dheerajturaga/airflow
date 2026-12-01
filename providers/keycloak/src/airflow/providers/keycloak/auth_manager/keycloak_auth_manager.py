@@ -100,6 +100,7 @@ if TYPE_CHECKING:
         BackfillDetails,
         ConfigurationDetails,
         DagAccessEntity,
+        EventDetails,
         TeamDetails,
     )
     from airflow.cli.cli_config import CLICommand
@@ -389,6 +390,16 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             resource_id=asset_alias_id,
         )
 
+    def is_authorized_event(
+        self, *, method: ResourceMethod, user: KeycloakAuthManagerUser, details: EventDetails | None = None
+    ) -> bool:
+        # The event source stands in for the resource id. Core sets no source yet (see ``EventDetails``),
+        # so every request is checked without a resource id and a policy cannot decide per source.
+        source = details.source if details else None
+        return self._is_authorized(
+            method=method, resource_type=KeycloakResource.EVENT, user=user, resource_id=source
+        )
+
     def is_authorized_variable(
         self, *, method: ResourceMethod, user: KeycloakAuthManagerUser, details: VariableDetails | None = None
     ) -> bool:
@@ -609,11 +620,11 @@ class KeycloakAuthManager(BaseAuthManager[KeycloakAuthManagerUser]):
             if error.get("error") == "invalid_grant":
                 log.debug("Received invalid_grant from Keycloak: %s", resp.text)
                 return False
-            if (is_team_resource or resource_type == KeycloakResource.ADMIN_VIEW) and error.get(
-                "error"
-            ) == "invalid_resource":
+            if (
+                is_team_resource or resource_type in (KeycloakResource.ADMIN_VIEW, KeycloakResource.EVENT)
+            ) and error.get("error") == "invalid_resource":
                 # filter_authorized_dag_ids will return this error if team resources have not been added to the Keycloak Client.
-                # The same applies to the ``AdminView`` resource on a client provisioned by an older CLI.
+                # The same applies to the ``AdminView`` and ``Event`` resources on a client provisioned by an older CLI.
                 log.warning(
                     "Keycloak authorization resource is missing; denying access. Response: %s", resp.text
                 )

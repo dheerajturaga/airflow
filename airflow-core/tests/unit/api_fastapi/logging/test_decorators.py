@@ -31,11 +31,13 @@ from airflow import settings
 from airflow.api_fastapi.auth.managers.models.base_user import BaseUser
 from airflow.api_fastapi.logging.decorators import (
     _mask_connection_fields,
+    _mask_event_fields,
     _mask_variable_fields,
     _mask_xcom_fields,
     _sanitize_for_stdlib_log,
     action_logging,
 )
+from airflow.events.validation import MAX_EVENT_KEYS_SIZE
 from airflow.models import Connection, Log, Pool, Variable
 from airflow.models.dag import DagModel, clear_team_name_cache
 from airflow.models.dagbundle import DagBundleModel
@@ -181,6 +183,74 @@ class TestMaskXComFields:
 
     def test_body_without_value_is_unchanged(self):
         assert _mask_xcom_fields({"xcom_key": "k", "map_index": 0}) == {"xcom_key": "k", "map_index": 0}
+
+
+class TestMaskEventFields:
+    """The payload of an event is masked unconditionally in the audit log; what names the delivery is kept."""
+
+    DELIVERY = {"source": "github", "type": "push", "dedup_key": "delivery-1", "keys": {"repo": "airflow"}}
+
+    def test_masks_payload(self):
+        result = _mask_event_fields({**self.DELIVERY, "payload": {"ref": "refs/heads/main"}})
+        assert result == {**self.DELIVERY, "payload": "***"}
+
+    def test_body_without_payload_is_unchanged(self):
+        assert _mask_event_fields(self.DELIVERY) == self.DELIVERY
+
+    @pytest.mark.parametrize(
+        ("keys", "logged_keys"),
+        [
+            # ``{"k":"…"}`` is 8 bytes around the value.
+            pytest.param(
+                {"k": "x" * (MAX_EVENT_KEYS_SIZE - 8)},
+                {"k": "x" * (MAX_EVENT_KEYS_SIZE - 8)},
+                id="at-the-size-limit",
+            ),
+            pytest.param({"k": "x" * (MAX_EVENT_KEYS_SIZE - 7)}, "***", id="over-the-size-limit"),
+            pytest.param("x" * MAX_EVENT_KEYS_SIZE, "***", id="not-an-object-and-over-the-size-limit"),
+            pytest.param({"k": float("nan")}, "***", id="nan"),
+            pytest.param({"k": "\ud800"}, "***", id="lone-surrogate"),
+        ],
+    )
+    def test_masks_keys_the_route_rejects(self, keys, logged_keys):
+        """The row is written before the route answers 413 or 422, and must fit its column."""
+        assert _mask_event_fields({**self.DELIVERY, "keys": keys}) == {**self.DELIVERY, "keys": logged_keys}
+
+    @staticmethod
+    def _get_logged_extra(event: str) -> dict:
+        async def receive():
+            body = json.dumps({"source": "github", "payload": {"ref": "refs/heads/main"}}).encode()
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        request = Request(
+            {
+                "type": "http",
+                "method": "POST",
+                "headers": [(b"content-type", b"application/json")],
+                "query_string": b"",
+                "path_params": {},
+            },
+            receive=receive,
+        )
+        session = MagicMock(spec=AsyncSession)
+        asyncio.run(action_logging(event=event)(request=request, session=session, user=None))
+        (logged,) = session.add.call_args.args
+        return json.loads(logged.extra)
+
+    @pytest.mark.parametrize(
+        ("event", "logged_payload"),
+        [
+            pytest.param("create_event", "***", id="create_event"),
+            # Another route with "event" in its name keeps what it logged before.
+            pytest.param("create_asset_event", {"ref": "refs/heads/main"}, id="create_asset_event"),
+        ],
+    )
+    def test_only_the_route_that_stores_events_is_masked(self, event, logged_payload):
+        assert self._get_logged_extra(event) == {
+            "source": "github",
+            "payload": logged_payload,
+            "method": "POST",
+        }
 
 
 class TestMaskBulkFields:

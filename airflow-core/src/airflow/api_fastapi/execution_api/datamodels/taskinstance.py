@@ -373,6 +373,18 @@ class AssetEventDagRunReference(StrictBaseModel):
     partition_key: str | None = None
 
 
+class EventDagRunReference(BaseModel):
+    """Schema for the Event model used in DagRun."""
+
+    id: int
+    source: str
+    type: str
+    keys: dict[str, str]
+    payload: dict[str, JsonValue]
+    occurred_at: UtcDateTime | None
+    received_at: UtcDateTime
+
+
 class DagRun(StrictBaseModel):
     """Schema for DagRun model with minimal required fields needed for Runtime."""
 
@@ -394,6 +406,7 @@ class DagRun(StrictBaseModel):
     conf: dict[str, Any] | None = None
     triggering_user_name: str | None = None
     consumed_asset_events: list[AssetEventDagRunReference]
+    triggering_events: list[EventDagRunReference] = Field(default_factory=list)
     partition_key: str | None
     partition_date: UtcDateTime | None = None
     note: str | None = None
@@ -433,8 +446,8 @@ class DagRun(StrictBaseModel):
                 elif not insp.detached and (state_val := data._state) is not None:
                     values["state"] = state_val
 
-        if "consumed_asset_events" not in values:
-            values["consumed_asset_events"] = []
+        for relationship_name in ("consumed_asset_events", "triggering_events"):
+            values.setdefault(relationship_name, [])
 
         # Check if dag_run_note is already loaded (avoid lazy load on detached instance)
         if "note" not in values:
