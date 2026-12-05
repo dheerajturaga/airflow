@@ -172,7 +172,7 @@ from airflow.utils.types import DagRunTriggeredByType, DagRunType
 if TYPE_CHECKING:
     from types import FrameType
 
-    from sqlalchemy.engine import CursorResult, Row
+    from sqlalchemy.engine import CursorResult
     from sqlalchemy.orm import Session
     from sqlalchemy.orm.interfaces import LoaderOption
     from sqlalchemy.sql.elements import ColumnElement
@@ -3984,7 +3984,7 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
 
     def _lock_queued_event_records(
         self, *, dag_id: str, limit: int, session: Session
-    ) -> Sequence[Row[*tuple[EventDagRunQueue, bool]]]:  # type: ignore[type-arg]
+    ) -> list[tuple[EventDagRunQueue, bool]]:
         """
         Lock and return the Dag's queued event rows, lowest event id first, skipping rows held elsewhere.
 
@@ -3992,15 +3992,17 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         locked too, so the cleanup can delete them instead of leaving them to reselect the Dag
         on every loop. Only ``received_at`` of the events is loaded: payloads can be large and
         the scheduler never reads them.
+
+        The events and the flags are read for the locked rows in statements of their own. As part
+        of the locking statement, PostgreSQL plans both for the Dag's whole backlog and not for the
+        rows the limit keeps: it reads every run the Dag ever had and walks the events up to the
+        backlog.
         """
-        return session.execute(
+        records = session.scalars(
             with_row_locks(
-                select(
-                    EventDagRunQueue,
-                    build_event_consumed_by_dag_clause(dag_id, EventDagRunQueue.event_id),
-                )
+                select(EventDagRunQueue)
                 .where(EventDagRunQueue.target_dag_id == dag_id)
-                .options(joinedload(EventDagRunQueue.event).load_only(Event.received_at))
+                .options(selectinload(EventDagRunQueue.event).load_only(Event.received_at))
                 # The order of the primary key within the Dag, so nothing is sorted. Any other
                 # order makes MySQL lock the Dag's whole backlog instead of the rows returned.
                 .order_by(EventDagRunQueue.event_id)
@@ -4011,6 +4013,19 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                 session=session,
             )
         ).all()
+        if not records:
+            return []
+        consumed_event_ids = set(
+            session.scalars(
+                select(dag_run_event_association_table.c.event_id)
+                .join(DagRun, DagRun.id == dag_run_event_association_table.c.dag_run_id)
+                .where(
+                    DagRun.dag_id == dag_id,
+                    dag_run_event_association_table.c.event_id.in_([record.event_id for record in records]),
+                )
+            )
+        )
+        return [(record, record.event_id in consumed_event_ids) for record in records]
 
     def _delete_consumed_event_records(
         self, *, dag_id: str, event_ids: Collection[int], session: Session

@@ -16736,6 +16736,24 @@ class TestSchedulerJobEventTriggered:
         assert locked_event_ids == event_ids[:2]
         assert free_event_ids == event_ids[2:]
 
+    def test_lock_statement_reads_the_queue_alone(self, dag_maker: DagMaker, session: Session):
+        dag_id = _make_event_scheduled_dag(dag_maker, "event-consumer-lock-statement", session).dag_id
+        event_ids = [event.id for event in _queue_events(dag_id=dag_id, count=2, session=session)]
+        session.flush()
+
+        with capture_orm_selects("event_dag_run_queue") as statements:
+            locked_rows = self.runner._lock_queued_event_records(dag_id=dag_id, limit=2, session=session)
+
+        assert [(row.event_id, consumed) for row, consumed in locked_rows] == [
+            (event_ids[0], False),
+            (event_ids[1], False),
+        ]
+        # With the events or the runs of the Dag in this statement, PostgreSQL plans them for the
+        # Dag's whole backlog whatever the limit is, and reads every run the Dag ever had.
+        [statement] = statements
+        assert " JOIN " not in statement
+        assert "EXISTS" not in statement
+
     def test_event_that_already_started_a_run_is_not_fired_again(self, dag_maker: DagMaker, session: Session):
         dag_model = _make_event_scheduled_dag(dag_maker, "event-consumer-idempotent", session)
         [event] = _queue_events(dag_id=dag_model.dag_id, count=1, session=session)
