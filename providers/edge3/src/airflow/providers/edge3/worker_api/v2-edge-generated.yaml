@@ -1433,6 +1433,7 @@ components:
       - skipped
       - deferred
       - awaiting_input
+      - awaiting_event
       title: TaskInstanceState
       description: 'All possible states that a Task Instance can be in.
 

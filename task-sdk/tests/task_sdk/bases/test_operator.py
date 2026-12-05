@@ -30,7 +30,7 @@ import jinja2
 import pytest
 import structlog
 
-from airflow.sdk import DAG, Label, TaskGroup, task as task_decorator
+from airflow.sdk import DAG, EventSubscription, FromRun, Label, TaskGroup, task as task_decorator
 from airflow.sdk._shared.secrets_masker import _secrets_masker, mask_secret
 from airflow.sdk.bases.operator import (
     BaseAsyncOperator,
@@ -44,6 +44,7 @@ from airflow.sdk.bases.operator import (
 )
 from airflow.sdk.definitions.param import ParamsDict
 from airflow.sdk.definitions.template import literal
+from airflow.sdk.exceptions import TaskAwaitingEvent
 from airflow.triggers.base import StartTriggerArgs
 
 DEFAULT_DATE = datetime(2016, 1, 1, tzinfo=UTC)
@@ -885,6 +886,66 @@ class TestBaseOperator:
             follow_task_ids_if_false=["y"],
         )
         assert isinstance(op, Branch)
+
+    @pytest.mark.parametrize(
+        ("call_kwargs", "expected"),
+        [
+            pytest.param(
+                {},
+                {"method_name": "execute_complete", "kwargs": None, "timeout": None},
+                id="defaults",
+            ),
+            pytest.param(
+                {
+                    "timeout": timedelta(hours=1),
+                    "method_name": "resume_with_event",
+                    "kwargs": {"attempt": 1},
+                },
+                {
+                    "method_name": "resume_with_event",
+                    "kwargs": {"attempt": 1},
+                    "timeout": timedelta(hours=1),
+                },
+                id="all-arguments",
+            ),
+        ],
+    )
+    def test_wait_for_event_raises_the_park_signal(self, call_kwargs, expected):
+        subscription = EventSubscription(
+            source="github", type="check_suite.completed", match={"pr": FromRun("pr_number")}
+        )
+        op = BaseOperator(task_id="wait")
+
+        with pytest.raises(TaskAwaitingEvent) as ctx:
+            op.wait_for_event(subscription=subscription, **call_kwargs)
+
+        signal = ctx.value
+        assert signal.subscription is subscription
+        assert {
+            "method_name": signal.method_name,
+            "kwargs": signal.kwargs,
+            "timeout": signal.timeout,
+        } == expected
+        assert signal.serialize() == (
+            "airflow.sdk.exceptions.TaskAwaitingEvent",
+            (),
+            {"subscription": subscription, **expected},
+        )
+        assert repr(signal) == (
+            f"<TaskAwaitingEvent source=github type=check_suite.completed method={expected['method_name']}>"
+        )
+
+    def test_wait_for_event_signal_is_not_caught_as_an_exception(self):
+        assert not issubclass(TaskAwaitingEvent, Exception)
+
+    def test_wait_for_event_rejects_a_subscription_with_a_conf_mapping(self):
+        subscription = EventSubscription(
+            source="github", type="check_suite.completed", conf={"pr_number": "pull_request.number"}
+        )
+        op = BaseOperator(task_id="wait")
+
+        with pytest.raises(ValueError, match="cannot have a conf mapping"):
+            op.wait_for_event(subscription=subscription)
 
 
 def test_init_subclass_args():

@@ -331,6 +331,14 @@ source code so it stays up to date as endpoints are added or changed.
      - ``DAG.RUN``
      - ``PUT``
    * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits``
+     - ``DAG.TASK_INSTANCE``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits``
+     - ``Event``
+     - ``GET``
+   * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
      - ``DAG.HITL_DETAIL``
      - ``GET``
@@ -458,6 +466,14 @@ source code so it stays up to date as endpoints are added or changed.
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/dry_run``
      - ``DAG.TASK_INSTANCE``
      - ``PUT``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait``
+     - ``DAG.TASK_INSTANCE``
+     - ``GET``
+   * - ``GET``
+     - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait``
+     - ``Event``
+     - ``GET``
    * - ``GET``
      - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - ``DAG.HITL_DETAIL``

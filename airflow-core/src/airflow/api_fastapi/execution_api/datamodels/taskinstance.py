@@ -36,6 +36,7 @@ from pydantic import (
 )
 from pydantic.json_schema import SkipJsonSchema
 
+from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
 from airflow.api_fastapi.common.region import OmitsMissingRegion, RegionId, RegionIndex, _drop_null_default
 from airflow.api_fastapi.common.types import UtcDateTime
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
@@ -43,6 +44,8 @@ from airflow.api_fastapi.execution_api.datamodels.asset import AssetProfile
 from airflow.api_fastapi.execution_api.datamodels.connection import ConnectionResponse
 from airflow.api_fastapi.execution_api.datamodels.task_arg_binding import TaskArgBinding
 from airflow.api_fastapi.execution_api.datamodels.variable import VariableResponse
+from airflow.events.validation import EVENT_IDENTIFIER_PATTERN, MAX_EVENT_KEYS_SIZE, encode_event_json
+from airflow.models.base import ID_LEN
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_MAX_BYTES
 from airflow.utils.state import (
     DagRunState,
@@ -233,6 +236,65 @@ class TIAwaitingInputStatePayload(StrictBaseModel):
     rendered_map_index: str | None = None
 
 
+class TIEventWaitSubscription(StrictBaseModel):
+    """The event a parked task instance waits for, with every ``FromRun`` value resolved by the worker."""
+
+    source: Annotated[str, Field(min_length=1, max_length=ID_LEN, pattern=EVENT_IDENTIFIER_PATTERN)]
+    """The system the event comes from. Printable ASCII characters without spaces."""
+    type: Annotated[str, Field(min_length=1, max_length=ID_LEN, pattern=EVENT_IDENTIFIER_PATTERN)]
+    """What happened, in the source's own vocabulary. Printable ASCII characters without spaces."""
+    match: dict[str, str] = {}
+    """Correlation keys the event must carry with exactly these values; empty matches any event."""
+
+    @field_validator("match")
+    @classmethod
+    def check_match_can_equal_event_keys(cls, match: dict[str, str]) -> dict[str, str]:
+        """Refuse a match that no subscription can declare or that is larger than the keys of any event."""
+        if "" in match:
+            raise ValueError("match key names must be non-empty strings")
+        if reserved := FORBIDDEN_XCOM_KEYS & match.keys():
+            raise ValueError(
+                f"match contains reserved serialization keys: {', '.join(sorted(reserved))}. "
+                "These keys are reserved for internal use, so no event can carry them."
+            )
+        # Raises ValueError for what no database stores (NUL, a lone surrogate), as event keys do.
+        if len(encode_event_json(match)) > MAX_EVENT_KEYS_SIZE:
+            raise ValueError(
+                f"match exceeds the {MAX_EVENT_KEYS_SIZE} bytes allowed for the compact JSON encoding "
+                "of the keys of an event"
+            )
+        return match
+
+
+class TIAwaitingEventStatePayload(StrictBaseModel):
+    """Schema for parking a TaskInstance in an awaiting_event state until a matching event arrives."""
+
+    state: Annotated[
+        Literal[IntermediateTIState.AWAITING_EVENT],
+        # Specify a default in the schema, but not in code, so Pydantic marks it as required.
+        WithJsonSchema(
+            {
+                "type": "string",
+                "enum": [IntermediateTIState.AWAITING_EVENT],
+                "default": IntermediateTIState.AWAITING_EVENT,
+            }
+        ),
+    ]
+    timeout: timedelta | None = None
+    """Optional deadline for the event (relative); converted to an absolute datetime server-side."""
+    next_method: str
+    """The name of the method on the operator to call in the worker after the event is received."""
+    next_kwargs: Annotated[dict[str, JsonValue], Field(default_factory=dict)]
+    """Serde-encoded kwargs to pass to the above method; returned on resume with the event added under `event`."""
+    rendered_map_index: str | None = None
+    subscription: TIEventWaitSubscription
+    """
+    Which event resumes the task.
+
+    Nested because the supervisor message built on this payload uses a top-level ``type`` as its discriminator.
+    """
+
+
 class TIRetryStatePayload(StrictBaseModel):
     """Schema for updating TaskInstance to up_for_retry."""
 
@@ -283,6 +345,8 @@ def ti_state_discriminator(v: dict[str, str] | StrictBaseModel) -> str:
         return "up_for_reschedule"
     if state == TIState.AWAITING_INPUT:
         return "awaiting_input"
+    if state == TIState.AWAITING_EVENT:
+        return "awaiting_event"
     if state == TIState.UP_FOR_RETRY:
         return "up_for_retry"
     return "_other_"
@@ -297,6 +361,7 @@ TIStateUpdate = Annotated[
     | Annotated[TIDeferredStatePayload, Tag("deferred")]
     | Annotated[TIRescheduleStatePayload, Tag("up_for_reschedule")]
     | Annotated[TIAwaitingInputStatePayload, Tag("awaiting_input")]
+    | Annotated[TIAwaitingEventStatePayload, Tag("awaiting_event")]
     | Annotated[TIRetryStatePayload, Tag("up_for_retry")],
     Discriminator(ti_state_discriminator),
 ]

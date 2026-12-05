@@ -319,6 +319,117 @@ class TestEventSubscription:
     def test_has_from_run(self, match, expected):
         assert EventSubscription(source="github", type="t", match=match).has_from_run() is expected
 
+    @pytest.mark.parametrize(
+        ("match", "run_conf", "expected"),
+        [
+            pytest.param({}, None, {}, id="empty-match-without-conf"),
+            pytest.param(
+                {"repo": "apache/airflow"}, None, {"repo": "apache/airflow"}, id="literal-without-conf"
+            ),
+            pytest.param(
+                {"repo": "apache/airflow", "pr": FromRun("pr_number")},
+                {"pr_number": "42", "other": 1.5},
+                {"repo": "apache/airflow", "pr": "42"},
+                id="str-from-conf",
+            ),
+            pytest.param({"pr": FromRun("pr_number")}, {"pr_number": 42}, {"pr": "42"}, id="int-becomes-str"),
+            pytest.param({"pr": FromRun("pr_number")}, {"pr_number": ""}, {"pr": ""}, id="empty-str-is-kept"),
+        ],
+    )
+    def test_resolve_match(self, match, run_conf, expected):
+        subscription = EventSubscription(source="github", type="t", match=match)
+
+        assert subscription.resolve_match(run_conf) == expected
+        # The subscription is shared by every run of the Dag, so it must stay as declared.
+        assert subscription.match == match
+
+    @pytest.mark.parametrize(
+        ("run_conf", "message"),
+        [
+            pytest.param(None, "the Dag run conf has no entry 'pr_number'", id="no-conf"),
+            pytest.param({"other": "42"}, "the Dag run conf has no entry 'pr_number'", id="missing-key"),
+            pytest.param({"pr_number": True}, "must be a string or an integer, got bool", id="bool"),
+            pytest.param({"pr_number": 4.2}, "must be a string or an integer, got float", id="float"),
+            pytest.param({"pr_number": None}, "must be a string or an integer, got NoneType", id="none"),
+            pytest.param({"pr_number": ["42"]}, "must be a string or an integer, got list", id="list"),
+        ],
+    )
+    def test_resolve_match_rejects_a_conf_entry_it_cannot_compare(self, run_conf, message):
+        subscription = EventSubscription(source="github", type="t", match={"pr": FromRun("pr_number")})
+
+        with pytest.raises(ValueError, match=re.escape(message)) as ctx:
+            subscription.resolve_match(run_conf)
+
+        assert "FromRun('pr_number') for match key 'pr'" in str(ctx.value)
+
+    @pytest.mark.parametrize(
+        ("match", "run_conf"),
+        [
+            # {"k":"<value>"} is 8 bytes around the value.
+            pytest.param({"k": "v" * (16384 - 8)}, None, id="literal"),
+            pytest.param({"k": FromRun("k")}, {"k": "v" * (16384 - 8)}, id="from-conf"),
+            # 4 bytes in UTF-8, the encoding that is measured.
+            pytest.param({"k": FromRun("k")}, {"k": "\N{ROCKET}" * ((16384 - 8) // 4)}, id="outside-the-bmp"),
+        ],
+    )
+    def test_resolve_match_accepts_a_match_as_large_as_the_keys_of_an_event_can_be(self, match, run_conf):
+        subscription = EventSubscription(source="github", type="t", match=match)
+
+        assert len(subscription.resolve_match(run_conf)["k"].encode()) == 16384 - 8
+
+    @pytest.mark.parametrize(
+        ("match", "run_conf", "message"),
+        [
+            pytest.param(
+                {"k": "v" * (16384 - 7)},
+                None,
+                "the match is 16385 bytes as compact JSON, more than the 16384 bytes",
+                id="literal-one-byte-over",
+            ),
+            pytest.param(
+                {"k": FromRun("k")},
+                {"k": "v" * (16384 - 7)},
+                "the match is 16385 bytes as compact JSON, more than the 16384 bytes",
+                id="from-conf-one-byte-over",
+            ),
+            pytest.param(
+                {"k": FromRun("k")},
+                {"k": "\N{ROCKET}" * ((16384 - 8) // 4 + 1)},
+                "the match is 16388 bytes as compact JSON, more than the 16384 bytes",
+                id="over-in-utf8",
+            ),
+            pytest.param(
+                {"pr": FromRun("k")},
+                {"k": "a\x00b"},
+                "match key 'pr': the key or its value holds the NUL character (U+0000)",
+                id="nul-from-conf",
+            ),
+            pytest.param(
+                {"p\x00r": "42"},
+                None,
+                "match key 'p\\x00r': the key or its value holds the NUL character (U+0000)",
+                id="nul-in-a-key",
+            ),
+            pytest.param(
+                {"pr": FromRun("k")},
+                {"k": "\ud800"},
+                "match key 'pr': the key or its value holds a lone surrogate",
+                id="lone-surrogate-from-conf",
+            ),
+            pytest.param(
+                {"\udfff": "42"},
+                None,
+                "match key '\\udfff': the key or its value holds a lone surrogate",
+                id="lone-surrogate-in-a-key",
+            ),
+        ],
+    )
+    def test_resolve_match_rejects_a_match_that_no_event_can_carry(self, match, run_conf, message):
+        subscription = EventSubscription(source="github", type="t", match=match)
+
+        with pytest.raises(ValueError, match=re.escape(message)):
+            subscription.resolve_match(run_conf)
+
 
 def test_triggering_events_is_a_known_context_key():
     assert "triggering_events" in Context.__annotations__

@@ -1595,8 +1595,11 @@ class EventSubscriptionRow:
     One ``event_subscription`` row a Dag declares, before it is written.
 
     ``match`` is the JSON form of the subscription: a ``FromRun`` stays the tagged
-    ``{"__type": "from_run", "key": ...}`` dict for the scheduler to resolve. The Dag
+    ``{"__type": "from_run", "key": ...}`` dict, to be resolved against a run. The Dag
     processor never evaluates it.
+
+    A ``schedule`` row belongs to the Dag. A ``wait`` row names the task that declared the
+    wait and has no ``conf``, which only a subscription that starts a run uses.
     """
 
     task_id: str | None
@@ -1640,15 +1643,28 @@ class EventSubscriptionOperation(NamedTuple):
         return cls(
             subscriptions={
                 dag_id: [
-                    EventSubscriptionRow(
-                        task_id=None,
-                        kind=EventSubscriptionKind.SCHEDULE.value,
-                        source=subscription.source,
-                        type=subscription.type,
-                        match=subscription.as_row_match(),
-                        conf=dict(subscription.conf),
-                    )
-                    for subscription in dag.event_subscriptions
+                    *(
+                        EventSubscriptionRow(
+                            task_id=None,
+                            kind=EventSubscriptionKind.SCHEDULE.value,
+                            source=subscription.source,
+                            type=subscription.type,
+                            match=subscription.as_row_match(),
+                            conf=dict(subscription.conf),
+                        )
+                        for subscription in dag.event_subscriptions
+                    ),
+                    *(
+                        EventSubscriptionRow(
+                            task_id=task_id,
+                            kind=EventSubscriptionKind.WAIT.value,
+                            source=subscription.source,
+                            type=subscription.type,
+                            match=subscription.as_row_match(),
+                            conf={},
+                        )
+                        for task_id, subscription in dag.event_wait_subscriptions
+                    ),
                 ]
                 for dag_id, dag in dags.items()
             }
@@ -1660,7 +1676,7 @@ class EventSubscriptionOperation(NamedTuple):
             if not rows:
                 dags[dag_id].event_subscriptions = []
                 continue
-            # A subscription listed twice in one schedule is one row.
+            # A subscription listed twice in one schedule, or twice by one task, is one row.
             wanted = {row.natural_key: row for row in rows}
             # The table has no unique constraint, so two Dag processors that parse a new
             # subscription at the same time both insert it; all but one of such rows go here.

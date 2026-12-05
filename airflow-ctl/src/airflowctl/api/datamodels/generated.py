@@ -1022,21 +1022,59 @@ class EventSubscriptionKind(str, Enum):
     CANCEL = "cancel"
 
 
-class EventSummaryResponse(BaseModel):
+class EventWaitResponse(BaseModel):
     """
-    Event serializer for the responses that list the stored events: an event without its payload.
+    Event wait serializer for responses: what a task instance waits for, or waited for, in `awaiting_event`.
     """
 
-    id: Annotated[int, Field(title="Id")]
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    dag_run_id: Annotated[str, Field(title="Dag Run Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    waiting: Annotated[
+        bool,
+        Field(description="Whether the task instance is in the state `awaiting_event` now.", title="Waiting"),
+    ]
     source: Annotated[str, Field(title="Source")]
     type: Annotated[str, Field(title="Type")]
-    dedup_key: Annotated[str, Field(title="Dedup Key")]
-    keys: Annotated[dict[str, str], Field(title="Keys")]
-    occurred_at: Annotated[datetime | None, Field(title="Occurred At")]
-    received_at: Annotated[datetime, Field(title="Received At")]
-    triggered_dagruns: Annotated[
-        list[DagRunEventReference],
-        Field(description="The Dag runs this event started.", title="Triggered Dagruns"),
+    match: Annotated[
+        dict[str, str],
+        Field(
+            description="Correlation key name to the value an event must carry. Values taken from the conf of the Dag run are already resolved.",
+            title="Match",
+        ),
+    ]
+    match_after: Annotated[
+        datetime,
+        Field(
+            description="Only an event received after this moment can resolve the wait.", title="Match After"
+        ),
+    ]
+    created_at: Annotated[
+        datetime, Field(description="When the task instance started to wait.", title="Created At")
+    ]
+    timeout_at: Annotated[
+        datetime | None,
+        Field(
+            description="When the wait times out. `null` for a wait without a timeout and for a task instance that is no longer in the state `awaiting_event`.",
+            title="Timeout At",
+        ),
+    ]
+    resolved_at: Annotated[
+        datetime | None,
+        Field(
+            description="When an event resumed the task instance. `null` while it waits and after a timeout.",
+            title="Resolved At",
+        ),
+    ]
+    event_id: Annotated[
+        int | None,
+        Field(
+            description="The event that resumed the task instance. `null` while `resolved_at` is `null`, and again once the event is deleted.",
+            title="Event Id",
+        ),
     ]
 
 
@@ -1597,6 +1635,22 @@ class TaskInletAssetReference(BaseModel):
     updated_at: Annotated[datetime, Field(title="Updated At")]
 
 
+class TaskInstanceEventWaitReference(BaseModel):
+    """
+    Task instance serializer for event responses: a task instance whose wait an event resolved.
+    """
+
+    dag_id: Annotated[str, Field(title="Dag Id")]
+    run_id: Annotated[str, Field(title="Run Id")]
+    task_id: Annotated[str, Field(title="Task Id")]
+    map_index: Annotated[int, Field(title="Map Index")]
+    region_id: Annotated[UUID | None, Field(title="Region Id")] = None
+    region_index: Annotated[int | None, Field(title="Region Index")] = None
+    resolved_at: Annotated[
+        datetime, Field(description="When the event resumed the task instance.", title="Resolved At")
+    ]
+
+
 class TaskInstanceState(str, Enum):
     """
     All possible states that a Task Instance can be in.
@@ -1617,6 +1671,7 @@ class TaskInstanceState(str, Enum):
     SKIPPED = "skipped"
     DEFERRED = "deferred"
     AWAITING_INPUT = "awaiting_input"
+    AWAITING_EVENT = "awaiting_event"
 
 
 class TaskInstancesBatchBody(BaseModel):
@@ -2925,6 +2980,13 @@ class EventResponse(BaseModel):
         list[DagRunEventReference],
         Field(description="The Dag runs this event started.", title="Triggered Dagruns"),
     ]
+    resolved_waits: Annotated[
+        list[TaskInstanceEventWaitReference],
+        Field(
+            description="The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.",
+            title="Resolved Waits",
+        ),
+    ]
     payload: Annotated[dict[str, JsonValue], Field(title="Payload")]
 
 
@@ -2938,35 +3000,66 @@ class EventSubscriptionResponse(BaseModel):
     task_id: Annotated[
         str | None,
         Field(
-            description="Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.",
+            description="The task that waits for the events the subscription matches, for a subscription of the kind `wait`. `null` for a subscription of the Dag as a whole, which every one of the kind `schedule` is.",
             title="Task Id",
         ),
     ]
-    kind: EventSubscriptionKind
+    kind: Annotated[
+        EventSubscriptionKind,
+        Field(
+            description="`schedule`: a matching event starts a run of the Dag. `wait`: the task `task_id` waits for a matching event. `cancel` is reserved and does not occur in this release."
+        ),
+    ]
     source: Annotated[str, Field(title="Source")]
     type: Annotated[str, Field(title="Type")]
     match: Annotated[
         dict[str, JsonValue],
         Field(
-            description='Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.',
+            description='Correlation key name to the value an event must carry. A subscription of the kind `wait` can also hold a value of the form `{"__type": "from_run", "key": "..."}`, which stands for the value of that key in the conf of the Dag run the task waits in.',
             title="Match",
         ),
     ]
     conf: Annotated[
         dict[str, str],
         Field(
-            description="Run conf name to the dotted path in the event payload it is read from.", title="Conf"
+            description="Run conf name to the dotted path in the event payload it is read from. Empty for the kind `wait`, which starts no run.",
+            title="Conf",
         ),
     ]
     created_at: Annotated[datetime, Field(title="Created At")]
 
 
-class EventSummaryCollectionResponse(BaseModel):
+class EventSummaryResponse(BaseModel):
     """
-    Event collection response of the events list, whose events come without their payload.
+    Event serializer for the responses that list the stored events: an event without its payload.
     """
 
-    events: Annotated[list[EventSummaryResponse], Field(title="Events")]
+    id: Annotated[int, Field(title="Id")]
+    source: Annotated[str, Field(title="Source")]
+    type: Annotated[str, Field(title="Type")]
+    dedup_key: Annotated[str, Field(title="Dedup Key")]
+    keys: Annotated[dict[str, str], Field(title="Keys")]
+    occurred_at: Annotated[datetime | None, Field(title="Occurred At")]
+    received_at: Annotated[datetime, Field(title="Received At")]
+    triggered_dagruns: Annotated[
+        list[DagRunEventReference],
+        Field(description="The Dag runs this event started.", title="Triggered Dagruns"),
+    ]
+    resolved_waits: Annotated[
+        list[TaskInstanceEventWaitReference],
+        Field(
+            description="The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.",
+            title="Resolved Waits",
+        ),
+    ]
+
+
+class EventWaitCollectionResponse(BaseModel):
+    """
+    Event wait collection response.
+    """
+
+    event_waits: Annotated[list[EventWaitResponse], Field(title="Event Waits")]
     total_entries: Annotated[int, Field(title="Total Entries")]
 
 
@@ -3682,6 +3775,15 @@ class EventSubscriptionCollectionResponse(BaseModel):
     """
 
     event_subscriptions: Annotated[list[EventSubscriptionResponse], Field(title="Event Subscriptions")]
+    total_entries: Annotated[int, Field(title="Total Entries")]
+
+
+class EventSummaryCollectionResponse(BaseModel):
+    """
+    Event collection response of the events list, whose events come without their payload.
+    """
+
+    events: Annotated[list[EventSummaryResponse], Field(title="Events")]
     total_entries: Annotated[int, Field(title="Total Entries")]
 
 

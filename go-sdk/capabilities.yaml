@@ -56,6 +56,9 @@ states:
   awaiting_input:
     supported: false
     note: "runtime does not emit AwaitInputTask yet"
+  awaiting_event:
+    supported: false
+    note: "runtime does not emit AwaitEventTask yet"
   removed:
     supported: true
     since: "3.4.0"

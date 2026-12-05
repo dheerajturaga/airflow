@@ -2846,8 +2846,8 @@ scheduler:
       default: "5.0"
     ti_metrics_interval:
       description: |
-        How often (in seconds) should task instance (scheduled, queued, running, deferred and
-        awaiting_input) stats be sent to StatsD (if statsd_on is enabled)
+        How often (in seconds) should task instance (scheduled, queued, running, deferred,
+        awaiting_input and awaiting_event) stats be sent to StatsD (if statsd_on is enabled)
       version_added: 3.0.0
       type: float
       example: ~
@@ -3016,7 +3016,8 @@ scheduler:
       default: "True"
     trigger_timeout_check_interval:
       description: |
-        How often to check for expired trigger requests that have not run yet.
+        How often (in seconds) to check for expired trigger requests that have not run yet, and
+        for tasks in the states ``awaiting_input`` and ``awaiting_event`` whose timeout has passed.
       version_added: 2.2.0
       type: float
       example: ~
@@ -3710,6 +3711,24 @@ events:
       type: integer
       example: ~
       default: "600"
+    sweep_interval:
+      description: |
+        .. note:: |experimental|
+
+        Number of seconds between two runs of the scheduler sweep that resumes tasks waiting for
+        an event (task state ``awaiting_event``) once a matching event is stored. A lower value
+        resumes waiting tasks sooner; a higher value makes the scheduler look for new events less
+        often. The timeout of a waiting task is handled only after a run of the sweep has read the
+        events of its source and type, so a higher value also delays timeouts: by up to this many
+        seconds, and by no more than 5 minutes. Set to ``0`` or a negative value to turn the sweep
+        off: tasks then stay in ``awaiting_event`` until their timeout passes, unless a matching
+        event was already stored when they started to wait. When the timeout of a task passes, the
+        scheduler then reads every event of the source and type stored since the task started to
+        wait, which can take long on a source and type with many events.
+      version_added: 3.5.0
+      type: float
+      example: ~
+      default: "5.0"
 
 state_store:
   description: |

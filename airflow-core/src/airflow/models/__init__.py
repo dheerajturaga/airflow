@@ -116,6 +116,7 @@ __lazy_imports = {
     "Deadline": "airflow.models.deadline",
     "DeadlineAlert": "airflow.models.deadline_alert",
     "Event": "airflow.models.event",
+    "EventWait": "airflow.models.event",
     "Log": "airflow.models.log",
     "HITLDetail": "airflow.models.hitl",
     "MappedOperator": "airflow.sdk.definitions.mappedoperator",
@@ -145,7 +146,7 @@ if TYPE_CHECKING:
     from airflow.models.db_callback_request import DbCallbackRequest
     from airflow.models.deadline import Deadline
     from airflow.models.deadline_alert import DeadlineAlert
-    from airflow.models.event import Event
+    from airflow.models.event import Event, EventWait
     from airflow.models.log import Log
     from airflow.models.pool import Pool
     from airflow.models.renderedtifields import RenderedTaskInstanceFields

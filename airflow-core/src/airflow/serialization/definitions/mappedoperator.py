@@ -111,6 +111,9 @@ class SerializedMappedOperator(DAGNode):
     _external_clear_target: dict[str, Any] | None = attrs.field(
         alias="external_clear_target", init=False, default=None
     )
+    _event_wait_subscriptions: list[dict[str, Any]] | None = attrs.field(
+        alias="event_wait_subscriptions", init=False, default=None
+    )
     _task_module: str
     task_type: str
     _operator_name: str

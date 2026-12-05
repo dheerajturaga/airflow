@@ -25,7 +25,7 @@ import { createMemoryRouter, RouterProvider } from "react-router-dom";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import { TimezoneContext } from "src/context/timezone";
-import { events, triggeredRun } from "src/mocks/handlers/events";
+import { events, resolvedWait, triggeredRun } from "src/mocks/handlers/events";
 import { server } from "src/mocks/server";
 import { routerConfig } from "src/router";
 import { preloadAppRoutes } from "src/utils/AppWrapper";
@@ -134,6 +134,80 @@ describe("Events list", () => {
       `/dags/notify_reviewers/runs/${triggeredRun.run_id}`,
     );
     expect(screen.getByRole("link", { name: "deploy_preview" })).toBeInTheDocument();
+  });
+
+  it("links an event to the task instance it resumed and leaves the cell empty when it lists none", async () => {
+    renderAt("/external_events");
+
+    const resumedRow = (await findEventLink(1)).closest("tr") as HTMLElement;
+    const otherRow = screen.getByRole("link", { name: "2" }).closest("tr") as HTMLElement;
+    const resumed = getCell(resumedRow, "events.columns.resumedTaskInstances");
+
+    expect(
+      within(resumed).getByRole("link", { name: "notify_reviewers / wait_for_label [2]" }),
+    ).toHaveAttribute(
+      "href",
+      `/dags/notify_reviewers/runs/${resolvedWait.run_id}/tasks/wait_for_label/mapped/2`,
+    );
+    // The API leaves out task instances of Dags the user cannot read, so no "0" or "none" is claimed.
+    expect(getCell(otherRow, "events.columns.resumedTaskInstances")).toBeEmptyDOMElement();
+  });
+
+  it("keeps the task instances of an event that resumed several behind their count", async () => {
+    const regionId = "11111111-1111-4111-8111-111111111111";
+
+    server.use(
+      http.get("/api/v2/events", () =>
+        HttpResponse.json({
+          events: [
+            {
+              ...events[0],
+              resolved_waits: [
+                resolvedWait,
+                // A task instance inside a task loop is found by its region.
+                {
+                  ...resolvedWait,
+                  dag_id: "deploy_preview",
+                  map_index: -1,
+                  region_id: regionId,
+                  region_index: 3,
+                },
+              ],
+            },
+          ],
+          total_entries: 1,
+        }),
+      ),
+    );
+    renderAt("/external_events");
+
+    const row = (await findEventLink(1)).closest("tr") as HTMLElement;
+    const count = within(getCell(row, "events.columns.resumedTaskInstances")).getByRole("button");
+
+    expect(count).toHaveTextContent(/^2 taskInstance$/u);
+    expect(screen.queryByRole("link", { name: /wait_for_label/u })).not.toBeInTheDocument();
+
+    fireEvent.click(count);
+
+    expect(await screen.findByRole("link", { name: "deploy_preview / wait_for_label" })).toHaveAttribute(
+      "href",
+      `/dags/deploy_preview/runs/${resolvedWait.run_id}/tasks/wait_for_label?region_id=${regionId}&region_index=3`,
+    );
+    expect(screen.getByRole("link", { name: "notify_reviewers / wait_for_label [2]" })).toBeInTheDocument();
+  });
+
+  it("does not offer to sort by what an event did, which is no column of the events", async () => {
+    renderAt("/external_events");
+
+    await findEventLink(1);
+
+    const sortable = screen
+      .getAllByRole("columnheader")
+      .filter((header) => within(header).queryByRole("button") !== null)
+      .map((header) => header.textContent);
+
+    expect(sortable).not.toContain("events.columns.resumedTaskInstances");
+    expect(sortable).toContain("events.columns.source");
   });
 
   it("asks for a page of the newest events, with no filter until one is set", async () => {

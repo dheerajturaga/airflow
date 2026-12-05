@@ -153,7 +153,9 @@ def request_input(
 
     It works in ``@task`` and ``PythonOperator`` callables (sync or async), including ``@task.branch``
     and ``@task.short_circuit``. It can't pause tasks that run their callable in another process, such
-    as ``@task.virtualenv``, ``@task.external_python``, ``@task.docker`` or ``@task.kubernetes``.
+    as ``@task.virtualenv``, ``@task.external_python``, ``@task.docker`` or ``@task.kubernetes``. In a
+    ``@task.wait_for_event`` function it raises ``TypeError`` without asking: the resumed task would
+    wait for another event instead of running the function with the answer.
     Ask one question at a time from the task's own code, not from worker threads or from several
     ``async`` calls running at once: a task instance has a single Required Actions request.
 
@@ -185,6 +187,11 @@ def request_input(
             f"request_input() was called from {type(task).__name__}, which cannot resume it. It works "
             "only in tasks that run their Python callable in the task's own process, such as @task "
             "and PythonOperator."
+        )
+    if not task.supports_request_input:
+        raise TypeError(
+            f"request_input() was called from {task.operator_name}, which cannot resume it: the task "
+            "would not run its Python callable again with the answer."
         )
     defaults = [defaults] if isinstance(defaults, str) else defaults
     params = params if isinstance(params, ParamsDict) else ParamsDict(params or {})

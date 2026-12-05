@@ -18,9 +18,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { $DagRunType } from "openapi/requests/schemas.gen";
+import { $DagRunType, $TaskInstanceState } from "openapi/requests/schemas.gen";
 
-import { dagRunTypeOptions } from "./stateOptions";
+import { dagRunTypeOptions, taskInstanceStateOptions } from "./stateOptions";
 
 describe("dagRunTypeOptions", () => {
   it("offers every run type the API accepts as a filter", () => {
@@ -29,6 +29,15 @@ describe("dagRunTypeOptions", () => {
     // filters shows those runs. `Array<...>` is not exhaustive on its own, so tsc cannot see this.
     const offered = dagRunTypeOptions.items.map((option) => option.value);
     const missing = $DagRunType.enum.filter((runType) => !offered.includes(runType));
+
+    expect(missing).toEqual([]);
+  });
+});
+
+describe("taskInstanceStateOptions", () => {
+  it("offers every task instance state the API accepts as a filter", () => {
+    const offered = taskInstanceStateOptions.items.map((option) => option.value);
+    const missing = $TaskInstanceState.enum.filter((state) => !offered.includes(state));
 
     expect(missing).toEqual([]);
   });

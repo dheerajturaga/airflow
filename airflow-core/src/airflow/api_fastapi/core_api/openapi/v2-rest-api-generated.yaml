@@ -5636,6 +5636,16 @@ paths:
         schema:
           type: string
           title: Dag Id
+      - name: kind
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - $ref: '#/components/schemas/EventSubscriptionKind'
+          - type: 'null'
+          description: Return only the subscriptions of this kind.
+          title: Kind
+        description: Return only the subscriptions of this kind.
       - name: limit
         in: query
         required: false
@@ -5677,6 +5687,304 @@ paths:
               schema:
                 $ref: '#/components/schemas/HTTPExceptionResponse'
           description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait:
+    get:
+      tags:
+      - Event
+      summary: Get Task Instance Event Wait
+      description: 'Get the event a task instance waits for, or last waited for, in
+        the state `awaiting_event`.
+
+
+        The wait of the current attempt is returned: while the task instance waits,
+        and afterwards with the
+
+        event that resumed it. A task instance that never waited for an event has
+        none (404).'
+      operationId: get_task_instance_event_wait
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: dag_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Id
+      - name: dag_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Run Id
+      - name: task_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Task Id
+      - name: map_index
+        in: path
+        required: true
+        schema:
+          type: integer
+          title: Map Index
+      - name: region_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Region Id
+      - name: region_index
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: -1
+          - type: 'null'
+          title: Region Index
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventWaitResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Bad Request
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Not Found
+        '409':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Conflict
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits:
+    get:
+      tags:
+      - Event
+      summary: Get Event Waits
+      description: 'Get the event waits of the current attempt of task instances.
+
+
+        A wait is what a task instance waits for, or last waited for, in the state
+        `awaiting_event`. Use
+
+        `~` as `dag_id` or `dag_run_id` to list the waits of every Dag or of every
+        run. A task instance
+
+        that never waited for an event has no wait, so asking for one by `task_id`
+        and `map_index`
+
+        returns an empty list for it.'
+      operationId: get_event_waits
+      security:
+      - OAuth2PasswordBearer: []
+      - HTTPBearer: []
+      parameters:
+      - name: dag_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Id
+      - name: dag_run_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Dag Run Id
+      - name: region_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            format: uuid
+          - type: 'null'
+          title: Region Id
+      - name: region_index
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+            minimum: -1
+          - type: 'null'
+          title: Region Index
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 50
+          title: Limit
+      - name: offset
+        in: query
+        required: false
+        schema:
+          type: integer
+          minimum: 0
+          default: 0
+          title: Offset
+      - name: order_by
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+          description: 'Attributes to order by, multi criteria sort is supported.
+            Prefix with `-` for descending order. Supported attributes: `created_at,
+            resolved_at, source, type, task_id`'
+          default:
+          - created_at
+          title: Order By
+        description: 'Attributes to order by, multi criteria sort is supported. Prefix
+          with `-` for descending order. Supported attributes: `created_at, resolved_at,
+          source, type, task_id`'
+      - name: teams
+        in: query
+        required: false
+        schema:
+          type: array
+          items:
+            type: string
+          title: Teams
+      - name: task_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Return only the waits of the task instances of this task.
+          title: Task Id
+        description: Return only the waits of the task instances of this task.
+      - name: map_index
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: Return only the waits of the task instances with this map index.
+          title: Map Index
+        description: Return only the waits of the task instances with this map index.
+      - name: source
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          description: Return only the waits for events of this source.
+          title: Source
+        description: Return only the waits for events of this source.
+      - name: type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+            pattern: ^[\x21-\x7E]{1,250}$
+          - type: 'null'
+          description: Return only the waits for events of this type.
+          title: Type
+        description: Return only the waits for events of this type.
+      - name: resolved
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'Return only the waits an event has resolved (`true`), or only
+            those no event has resolved (`false`): the ones still waiting and the
+            ones that timed out.'
+          title: Resolved
+        description: 'Return only the waits an event has resolved (`true`), or only
+          those no event has resolved (`false`): the ones still waiting and the ones
+          that timed out.'
+      - name: waiting
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Return only the waits of task instances that are in the state
+            `awaiting_event` now (`true`), or only those of task instances that have
+            left it (`false`).
+          title: Waiting
+        description: Return only the waits of task instances that are in the state
+          `awaiting_event` now (`true`), or only those of task instances that have
+          left it (`false`).
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventWaitCollectionResponse'
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Unauthorized
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Forbidden
+        '400':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPExceptionResponse'
+          description: Bad Request
         '422':
           description: Validation Error
           content:
@@ -17492,6 +17800,14 @@ components:
           type: array
           title: Triggered Dagruns
           description: The Dag runs this event started.
+        resolved_waits:
+          items:
+            $ref: '#/components/schemas/TaskInstanceEventWaitReference'
+          type: array
+          title: Resolved Waits
+          description: The task instances that waited for an event and were resumed
+            by this one. An earlier attempt of a task instance that was retried or
+            cleared since is not listed.
         payload:
           additionalProperties:
             $ref: '#/components/schemas/JsonValue'
@@ -17507,6 +17823,7 @@ components:
       - occurred_at
       - received_at
       - triggered_dagruns
+      - resolved_waits
       - payload
       title: EventResponse
       description: Event serializer for responses.
@@ -17547,10 +17864,14 @@ components:
           - type: string
           - type: 'null'
           title: Task Id
-          description: 'Reserved for task-level subscriptions. Always `null` in this
-            release: every subscription is a Dag-level one of the kind `schedule`.'
+          description: The task that waits for the events the subscription matches,
+            for a subscription of the kind `wait`. `null` for a subscription of the
+            Dag as a whole, which every one of the kind `schedule` is.
         kind:
           $ref: '#/components/schemas/EventSubscriptionKind'
+          description: '`schedule`: a matching event starts a run of the Dag. `wait`:
+            the task `task_id` waits for a matching event. `cancel` is reserved and
+            does not occur in this release.'
         source:
           type: string
           title: Source
@@ -17562,17 +17883,17 @@ components:
             $ref: '#/components/schemas/JsonValue'
           type: object
           title: Match
-          description: 'Correlation key name to the value an event must carry. A value
-            of the form `{"__type": "from_run", "key": "..."}`, which stands for a
-            value of the conf of a run, is reserved for the kinds `wait` and `cancel`
-            and does not occur in this release.'
+          description: 'Correlation key name to the value an event must carry. A subscription
+            of the kind `wait` can also hold a value of the form `{"__type": "from_run",
+            "key": "..."}`, which stands for the value of that key in the conf of
+            the Dag run the task waits in.'
         conf:
           additionalProperties:
             type: string
           type: object
           title: Conf
           description: Run conf name to the dotted path in the event payload it is
-            read from.
+            read from. Empty for the kind `wait`, which starts no run.
         created_at:
           type: string
           format: date-time
@@ -17642,6 +17963,14 @@ components:
           type: array
           title: Triggered Dagruns
           description: The Dag runs this event started.
+        resolved_waits:
+          items:
+            $ref: '#/components/schemas/TaskInstanceEventWaitReference'
+          type: array
+          title: Resolved Waits
+          description: The task instances that waited for an event and were resumed
+            by this one. An earlier attempt of a task instance that was retried or
+            cleared since is not listed.
       type: object
       required:
       - id
@@ -17652,9 +17981,116 @@ components:
       - occurred_at
       - received_at
       - triggered_dagruns
+      - resolved_waits
       title: EventSummaryResponse
       description: 'Event serializer for the responses that list the stored events:
         an event without its payload.'
+    EventWaitCollectionResponse:
+      properties:
+        event_waits:
+          items:
+            $ref: '#/components/schemas/EventWaitResponse'
+          type: array
+          title: Event Waits
+        total_entries:
+          type: integer
+          title: Total Entries
+      type: object
+      required:
+      - event_waits
+      - total_entries
+      title: EventWaitCollectionResponse
+      description: Event wait collection response.
+    EventWaitResponse:
+      properties:
+        dag_id:
+          type: string
+          title: Dag Id
+        dag_run_id:
+          type: string
+          title: Dag Run Id
+        task_id:
+          type: string
+          title: Task Id
+        map_index:
+          type: integer
+          title: Map Index
+        region_id:
+          type: string
+          format: uuid
+          title: Region Id
+        region_index:
+          type: integer
+          title: Region Index
+        waiting:
+          type: boolean
+          title: Waiting
+          description: Whether the task instance is in the state `awaiting_event`
+            now.
+        source:
+          type: string
+          title: Source
+        type:
+          type: string
+          title: Type
+        match:
+          additionalProperties:
+            type: string
+          type: object
+          title: Match
+          description: Correlation key name to the value an event must carry. Values
+            taken from the conf of the Dag run are already resolved.
+        match_after:
+          type: string
+          format: date-time
+          title: Match After
+          description: Only an event received after this moment can resolve the wait.
+        created_at:
+          type: string
+          format: date-time
+          title: Created At
+          description: When the task instance started to wait.
+        timeout_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Timeout At
+          description: When the wait times out. `null` for a wait without a timeout
+            and for a task instance that is no longer in the state `awaiting_event`.
+        resolved_at:
+          anyOf:
+          - type: string
+            format: date-time
+          - type: 'null'
+          title: Resolved At
+          description: When an event resumed the task instance. `null` while it waits
+            and after a timeout.
+        event_id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Event Id
+          description: The event that resumed the task instance. `null` while `resolved_at`
+            is `null`, and again once the event is deleted.
+      type: object
+      required:
+      - dag_id
+      - dag_run_id
+      - task_id
+      - map_index
+      - waiting
+      - source
+      - type
+      - match
+      - match_after
+      - created_at
+      - timeout_at
+      - resolved_at
+      - event_id
+      title: EventWaitResponse
+      description: 'Event wait serializer for responses: what a task instance waits
+        for, or waited for, in `awaiting_event`.'
     ExecutorInfoResponse:
       properties:
         status:
@@ -19747,6 +20183,42 @@ components:
         return types degrade to ``unknown`` in JSDoc and can produce
 
         incorrect TypeScript types (see hey-api/openapi-ts#1613, #3270).'
+    TaskInstanceEventWaitReference:
+      properties:
+        dag_id:
+          type: string
+          title: Dag Id
+        run_id:
+          type: string
+          title: Run Id
+        task_id:
+          type: string
+          title: Task Id
+        map_index:
+          type: integer
+          title: Map Index
+        region_id:
+          type: string
+          format: uuid
+          title: Region Id
+        region_index:
+          type: integer
+          title: Region Index
+        resolved_at:
+          type: string
+          format: date-time
+          title: Resolved At
+          description: When the event resumed the task instance.
+      type: object
+      required:
+      - dag_id
+      - run_id
+      - task_id
+      - map_index
+      - resolved_at
+      title: TaskInstanceEventWaitReference
+      description: 'Task instance serializer for event responses: a task instance
+        whose wait an event resolved.'
     TaskInstanceHistoryCollectionResponse:
       properties:
         task_instances:
@@ -20178,6 +20650,7 @@ components:
       - skipped
       - deferred
       - awaiting_input
+      - awaiting_event
       title: TaskInstanceState
       description: 'All possible states that a Task Instance can be in.
 

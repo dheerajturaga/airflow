@@ -18,7 +18,15 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { sortStateEntries } from "./stateUtils";
+import { $TaskInstanceState } from "openapi/requests/schemas.gen";
+
+import { sortStateEntries, STATE_PRIORITY } from "./stateUtils";
+
+describe("STATE_PRIORITY", () => {
+  it("ranks every task instance state of the API", () => {
+    expect($TaskInstanceState.enum.filter((state) => !STATE_PRIORITY.includes(state))).toEqual([]);
+  });
+});
 
 describe("sortStateEntries", () => {
   it("returns empty array for null input", () => {
@@ -60,6 +68,22 @@ describe("sortStateEntries", () => {
       ["deferred", 2],
       ["queued", 3],
       ["scheduled", 1],
+    ]);
+  });
+
+  it("places tasks that wait for an event after those that wait for input and above queued ones", () => {
+    const result = sortStateEntries({
+      awaiting_event: 1,
+      awaiting_input: 2,
+      deferred: 4,
+      queued: 3,
+    });
+
+    expect(result).toEqual([
+      ["deferred", 4],
+      ["awaiting_input", 2],
+      ["awaiting_event", 1],
+      ["queued", 3],
     ]);
   });
 

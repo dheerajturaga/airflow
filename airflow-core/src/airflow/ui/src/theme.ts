@@ -448,6 +448,7 @@ const defaultAirflowTheme: ThemingConfig = {
       restarting: generateSemanticTokens("violet"),
       deferred: generateSemanticTokens("purple"),
       awaiting_input: generateSemanticTokens("orange"),
+      awaiting_event: generateSemanticTokens("teal"),
       scheduled: generateSemanticTokens("zinc"),
       none: generateSemanticTokens("gray"),
       no_status: generateSemanticTokens("gray"),

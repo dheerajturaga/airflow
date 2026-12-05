@@ -24,6 +24,8 @@ import type {
   EventResponse,
   EventSubscriptionResponse,
   EventSummaryResponse,
+  EventWaitResponse,
+  TaskInstanceEventWaitReference,
 } from "openapi/requests/types.gen";
 
 export const triggeredRun: DagRunEventReference = {
@@ -36,7 +38,33 @@ export const triggeredRun: DagRunEventReference = {
   state: "running",
 };
 
-// One event that started a run, and one with no run the user can read.
+// A mapped task instance of another Dag that waited for the event the run above was started by.
+export const resolvedWait: TaskInstanceEventWaitReference = {
+  dag_id: "notify_reviewers",
+  map_index: 2,
+  resolved_at: "2026-10-01T12:00:07Z",
+  run_id: "manual__2026-10-01T11:00:00+00:00",
+  task_id: "wait_for_label",
+};
+
+// What the unmapped task instance `wait_for_label` of a run waits for while it is in `awaiting_event`.
+export const eventWait: EventWaitResponse = {
+  created_at: "2026-10-01T11:00:10Z",
+  dag_id: "notify_reviewers",
+  dag_run_id: "run_1",
+  event_id: null,
+  map_index: -1,
+  match: { label: "preview", repo: "apache/airflow" },
+  match_after: "2026-10-01T11:00:00Z",
+  resolved_at: null,
+  source: "github",
+  task_id: "wait_for_label",
+  timeout_at: "2026-10-01T13:00:10Z",
+  type: "pull_request.labeled",
+  waiting: true,
+};
+
+// One event that started a run and resumed a task, and one with nothing the user can read.
 export const events: Array<EventResponse> = [
   {
     dedup_key: "delivery-1",
@@ -45,6 +73,7 @@ export const events: Array<EventResponse> = [
     occurred_at: "2026-10-01T11:59:58Z",
     payload: { pull_request: { number: 42 } },
     received_at: "2026-10-01T12:00:00Z",
+    resolved_waits: [resolvedWait],
     source: "github",
     triggered_dagruns: [triggeredRun],
     type: "pull_request.labeled",
@@ -56,6 +85,7 @@ export const events: Array<EventResponse> = [
     occurred_at: null,
     payload: {},
     received_at: "2026-10-01T12:30:00Z",
+    resolved_waits: [],
     source: "dbt_cloud",
     triggered_dagruns: [],
     type: "job.finished",
@@ -123,10 +153,19 @@ export const handlers: Array<HttpHandler> = [
       ? HttpResponse.json({ detail: "Not Found" }, { status: 404 })
       : HttpResponse.json(event);
   }),
-  http.get("/api/v2/dags/:dagId/eventSubscriptions", ({ params }) => {
-    const rows = eventSubscriptions.filter((subscription) => subscription.dag_id === params.dagId);
+  http.get("/api/v2/dags/:dagId/eventSubscriptions", ({ params, request }) => {
+    const kind = new URL(request.url).searchParams.get("kind");
+    const rows = eventSubscriptions.filter(
+      (subscription) => subscription.dag_id === params.dagId && (kind === null || subscription.kind === kind),
+    );
 
     return HttpResponse.json({ event_subscriptions: rows, total_entries: rows.length });
+  }),
+  http.get("/api/v2/dags/:dagId/dagRuns/:dagRunId/eventWaits", ({ request }) => {
+    // A task instance that never waited is not listed, as in the API.
+    const rows = new URL(request.url).searchParams.get("task_id") === eventWait.task_id ? [eventWait] : [];
+
+    return HttpResponse.json({ event_waits: rows, total_entries: rows.length });
   }),
   http.get("/api/v2/dags/:dagId/dagRuns/:dagRunId/triggeringEvents", ({ params }) => {
     const rows = events.filter((event) =>

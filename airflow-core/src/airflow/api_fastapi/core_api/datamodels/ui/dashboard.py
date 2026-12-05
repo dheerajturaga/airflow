@@ -45,6 +45,7 @@ class TaskInstanceStateCount(BaseModel):
     skipped: int
     deferred: int
     awaiting_input: int
+    awaiting_event: int
 
 
 class HistoricalMetricDataResponse(BaseModel):

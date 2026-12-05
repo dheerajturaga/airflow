@@ -231,6 +231,10 @@ class TestRenderMarkdownTable:
         retry_policy = next(cap for cap in matrix.CAPABILITY_DIMENSIONS if cap.name == "retry-policy")
         assert retry_policy == matrix.Capability("retry-policy", "MAY", "runtime", False)
 
+    def test_awaiting_event_is_an_optional_state_like_awaiting_input(self):
+        tiers = dict(matrix.STATE_DIMENSIONS)
+        assert tiers["awaiting_event"] == tiers["awaiting_input"] == "MAY"
+
     def test_rows_cover_every_dimension(self, capabilities_doc):
         rendered = "".join(
             matrix.render_markdown_table(matrix.parse_capabilities(capabilities_doc(), source="test"))

@@ -36,6 +36,7 @@ import { StateBadge } from "src/components/StateBadge";
 import Time from "src/components/Time";
 
 import { getErrorStatus, useAutoRefresh, useDocumentTitle } from "src/utils";
+import { getTaskInstanceLink } from "src/utils/links";
 
 const Row = ({ children, label }: PropsWithChildren<{ readonly label: string }>) => (
   <Table.Row>
@@ -53,9 +54,9 @@ export const ExternalEvent = () => {
   // An event never changes, so it is fetched once: its payload can be large.
   const { data: event, error, isLoading } = useEventServiceGetEvent({ eventId: Number(eventId) });
 
-  // The runs it started appear once the scheduler picks it up and then change state. They are kept
-  // current from the events list, which leaves out the payload. Source and dedup key identify one
-  // event. Polling stops on an error.
+  // The runs it started appear once the scheduler picks it up and then change state, and tasks that
+  // wait for it are resumed later still. Both are kept current from the events list, which leaves
+  // out the payload. Source and dedup key identify one event. Polling stops on an error.
   const { data: listed, error: listError } = useEventServiceGetEvents(
     { dedupKey: event?.dedup_key, limit: 1, source: event?.source },
     undefined,
@@ -69,6 +70,7 @@ export const ExternalEvent = () => {
   // return was deleted after the page loaded.
   const isGone = getErrorStatus(error) === 404 || (listed !== undefined && current === undefined);
   const triggeredRuns = current?.triggered_dagruns ?? event?.triggered_dagruns ?? [];
+  const resolvedWaits = current?.resolved_waits ?? event?.resolved_waits ?? [];
 
   useDocumentTitle(`${translate("common:event_one")} ${eventId}`);
 
@@ -159,6 +161,59 @@ export const ExternalEvent = () => {
                     </Table.Cell>
                     <Table.Cell>
                       <Time datetime={run.end_date} />
+                    </Table.Cell>
+                  </Table.Row>
+                ))}
+              </Table.Body>
+            </Table.Root>
+          )}
+          <Heading mt={4} size="md">
+            {translate("events.resolvedWaits")}
+          </Heading>
+          <Text color="fg.muted" fontSize="sm" mb={2}>
+            {translate("events.resolvedWaitsNote")}
+          </Text>
+          {resolvedWaits.length === 0 ? undefined : (
+            <Table.Root data-testid="event-resolved-waits" striped>
+              <Table.Header>
+                <Table.Row>
+                  <Table.ColumnHeader>{translate("common:dagId")}</Table.ColumnHeader>
+                  <Table.ColumnHeader>{translate("common:runId")}</Table.ColumnHeader>
+                  <Table.ColumnHeader>{translate("common:taskId")}</Table.ColumnHeader>
+                  <Table.ColumnHeader>{translate("common:mapIndex")}</Table.ColumnHeader>
+                  <Table.ColumnHeader>
+                    {translate("common:taskInstance.eventWait.resolvedAt")}
+                  </Table.ColumnHeader>
+                </Table.Row>
+              </Table.Header>
+              <Table.Body>
+                {resolvedWaits.map((wait) => (
+                  <Table.Row
+                    key={`${wait.dag_id}/${wait.run_id}/${wait.task_id}/${wait.map_index}/${wait.region_id}/${wait.region_index}`}
+                  >
+                    <Table.Cell>
+                      <RouterLink to={`/dags/${wait.dag_id}`}>{wait.dag_id}</RouterLink>
+                    </Table.Cell>
+                    <Table.Cell>
+                      <RouterLink to={`/dags/${wait.dag_id}/runs/${wait.run_id}`}>{wait.run_id}</RouterLink>
+                    </Table.Cell>
+                    <Table.Cell>
+                      <RouterLink
+                        to={getTaskInstanceLink({
+                          dag_id: wait.dag_id,
+                          dag_run_id: wait.run_id,
+                          map_index: wait.map_index,
+                          region_id: wait.region_id,
+                          region_index: wait.region_index,
+                          task_id: wait.task_id,
+                        })}
+                      >
+                        {wait.task_id}
+                      </RouterLink>
+                    </Table.Cell>
+                    <Table.Cell>{wait.map_index >= 0 ? wait.map_index : undefined}</Table.Cell>
+                    <Table.Cell>
+                      <Time datetime={wait.resolved_at} />
                     </Table.Cell>
                   </Table.Row>
                 ))}

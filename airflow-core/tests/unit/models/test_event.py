@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from uuid import UUID
 
 import pytest
 import time_machine
 from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import joinedload
 
 from airflow._shared.timezones import timezone
 from airflow.models.dag import DagModel
@@ -31,11 +33,13 @@ from airflow.models.event import (
     EventDagRunQueue,
     EventSubscriptionKind,
     EventSubscriptionModel,
+    EventWait,
     build_event_consumed_by_dag_clause,
     dag_run_event_association_table,
     insert_event_dag_run_queue_rows,
 )
-from airflow.utils.state import DagRunState
+from airflow.models.taskinstance import TaskInstance
+from airflow.utils.state import DagRunState, TaskInstanceState
 from airflow.utils.types import DagRunTriggeredByType, DagRunType
 
 from tests_common.test_utils.db import clear_db_dags, clear_db_events, clear_db_runs
@@ -96,6 +100,29 @@ def _create_run(session, dag_id: str) -> DagRun:
 
 def _count(session, selectable) -> int:
     return session.scalar(select(func.count()).select_from(selectable))
+
+
+def _create_wait(session, ti_id, **values) -> EventWait:
+    wait = EventWait(
+        **{
+            "ti_id": ti_id,
+            "source": "github",
+            "type": "pull_request.labeled",
+            "match": {"pr_number": "42"},
+            "match_after": NOW,
+            **values,
+        }
+    )
+    session.add(wait)
+    session.flush()
+    return wait
+
+
+@pytest.fixture
+def waiting_ti(session, create_task_instance):
+    return create_task_instance(
+        dag_id="event_waiter", task_id="wait", state=TaskInstanceState.AWAITING_EVENT, session=session
+    )
 
 
 @pytest.mark.parametrize(
@@ -300,3 +327,123 @@ def test_deleting_a_dag_cascades_to_its_queue_rows(session, dag_model, event):
 
     assert _count(session, EventDagRunQueue) == 0
     assert _count(session, Event) == 1
+
+
+def test_event_wait_references_its_task_instance_and_event_and_is_indexed_for_the_sweeps():
+    table = EventWait.__table__
+
+    assert [column.name for column in table.primary_key.columns] == ["ti_id"]
+    assert {
+        constraint.name: (constraint.referred_table.name, constraint.ondelete, constraint.onupdate)
+        for constraint in table.foreign_key_constraints
+    } == {
+        "event_wait_ti_fkey": ("task_instance", "CASCADE", "CASCADE"),
+        "event_wait_event_fkey": ("event", "SET NULL", None),
+    }
+    assert {index.name: [column.name for column in index.columns] for index in table.indexes} == {
+        "idx_event_wait_source_type_resolved_at": ["source", "type", "resolved_at"],
+        "idx_event_wait_event_id": ["event_id"],
+    }
+
+
+def test_event_wait_starts_unresolved_at_the_time_the_task_parked(session, waiting_ti):
+    with time_machine.travel(NOW, tick=False):
+        wait = EventWait(ti_id=waiting_ti.id, source="github", type="pull_request.labeled", match_after=NOW)
+        session.add(wait)
+        session.flush()
+    session.expire(wait)
+
+    assert (wait.match, wait.created_at, wait.event_id, wait.resolved_at) == ({}, NOW, None, None)
+
+
+def test_task_instance_has_at_most_one_event_wait(session, waiting_ti):
+    _create_wait(session, waiting_ti.id)
+    session.expunge_all()
+
+    with pytest.raises(IntegrityError):
+        _create_wait(session, waiting_ti.id, type="pull_request.closed")
+    session.rollback()
+
+
+def test_event_wait_needs_an_existing_task_instance(session):
+    with pytest.raises(IntegrityError):
+        _create_wait(session, UUID("01960000-0000-7000-8000-00000000dead"))
+    session.rollback()
+
+
+@pytest.mark.parametrize("delete_with", ["orm", "sql"])
+def test_event_wait_is_removed_with_its_task_instance(session, waiting_ti, event, delete_with):
+    _create_wait(session, waiting_ti.id, event_id=event.id, resolved_at=NOW)
+    session.expunge_all()
+
+    if delete_with == "orm":
+        session.delete(session.get(TaskInstance, waiting_ti.id))
+    else:
+        session.execute(delete(TaskInstance).where(TaskInstance.id == waiting_ti.id))
+    session.flush()
+
+    assert _count(session, EventWait) == 0
+    assert _count(session, Event) == 1
+
+
+@pytest.mark.parametrize("delete_with", ["orm", "sql"])
+def test_deleting_an_event_keeps_the_waits_it_resolved(session, waiting_ti, event, delete_with):
+    _create_wait(session, waiting_ti.id, event_id=event.id, resolved_at=NOW)
+    session.expunge_all()
+
+    if delete_with == "orm":
+        session.delete(session.get(Event, event.id))
+    else:
+        session.execute(delete(Event).where(Event.id == event.id))
+    session.flush()
+
+    wait = session.scalars(select(EventWait)).one()
+    assert (wait.ti_id, wait.event_id, wait.event, wait.resolved_at) == (waiting_ti.id, None, None, NOW)
+
+
+def test_event_lists_the_waits_it_resolved(session, waiting_ti, event):
+    other_event = Event(source="github", type="pull_request.labeled", dedup_key="delivery-2")
+    session.add(other_event)
+    session.flush()
+    resolved = _create_wait(session, waiting_ti.id, event_id=event.id, resolved_at=NOW)
+    session.expire_all()
+
+    assert event.resolved_waits == [resolved]
+    assert other_event.resolved_waits == []
+    assert resolved.event is event
+    assert resolved.task_instance.id == waiting_ti.id
+
+
+def test_task_instance_and_its_event_wait_reference_each_other(session, waiting_ti):
+    wait = _create_wait(session, waiting_ti.id)
+    session.expire_all()
+
+    loaded = session.scalars(
+        select(TaskInstance)
+        .where(TaskInstance.id == waiting_ti.id)
+        .options(joinedload(TaskInstance.event_wait))
+    ).one()
+    assert loaded.event_wait is wait
+    assert wait.task_instance is loaded
+
+
+def test_archived_attempt_keeps_its_event_wait_and_the_next_attempt_starts_without_one(session, waiting_ti):
+    _create_wait(session, waiting_ti.id)
+    archived_id = waiting_ti.id
+
+    successor = session.get(TaskInstance, archived_id).prepare_db_for_next_try(session)
+    session.flush()
+    session.expire_all()
+
+    assert successor.id != archived_id
+    assert session.scalars(select(EventWait.ti_id)).all() == [archived_id]
+    assert (
+        session.scalars(
+            select(TaskInstance)
+            .where(TaskInstance.id == successor.id)
+            .options(joinedload(TaskInstance.event_wait))
+        )
+        .one()
+        .event_wait
+        is None
+    )

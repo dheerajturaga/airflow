@@ -60,11 +60,11 @@ const EventSubscriptions = ({
   timetableDescription,
 }: Pick<Props, "dagId" | "timetableDescription">) => {
   const { t: translate } = useTranslation("components");
-  const { data } = useEventServiceGetDagEventSubscriptions({ dagId });
-  // The endpoint returns every kind of subscription of the Dag; only these start runs.
-  const subscriptions = (data?.event_subscriptions ?? []).filter(({ kind }) => kind === "schedule");
+  // A Dag also has a subscription for each task that waits for an event; only these start runs.
+  const { data } = useEventServiceGetDagEventSubscriptions({ dagId, kind: "schedule" });
+  const subscriptions = data?.event_subscriptions ?? [];
   // Only the first page is asked for, so a Dag scheduled on more subscriptions says how many are left out.
-  const hiddenCount = (data?.total_entries ?? 0) - (data?.event_subscriptions.length ?? 0);
+  const hiddenCount = (data?.total_entries ?? 0) - subscriptions.length;
 
   return (
     <VStack align="start" gap={1}>

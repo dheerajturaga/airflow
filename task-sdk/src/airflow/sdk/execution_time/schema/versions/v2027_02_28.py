@@ -22,6 +22,8 @@ New bodies in this version:
 
 - ``HITLDetailResponseResult``: the supervisor's reply when a running task reads its own
   Human-in-the-loop response.
+- ``AwaitEventTask``: the task asks to be parked in ``awaiting_event`` until a matching event
+  arrives. The ``awaiting_event`` member of the task instance state enums comes with it.
 """
 
 from __future__ import annotations

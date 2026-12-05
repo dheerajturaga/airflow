@@ -197,9 +197,10 @@ def validate_event_content(*, keys: Any, payload: Any, max_payload_size: int) ->
         raise EventTooLargeError(
             f"The event keys exceed the {MAX_EVENT_KEYS_SIZE} bytes allowed for their compact JSON encoding"
         )
-    # An event is copied into the conf of the runs it starts and into XCom when a task returns it,
-    # so it holds what those may hold. The string values are not decoded: a string stays a string
-    # on each of these paths. The checks above bound the nesting that this one recurses into.
+    # An event is copied into the conf of the runs it starts, into next_kwargs of the task it resumes
+    # and into XCom when a task returns it, so it holds what those may hold. The string values are
+    # not decoded: a string stays a string on each of these paths. The checks above bound the
+    # nesting that this one recurses into.
     for field, value in (("payload", payload), ("keys", keys)):
         if found := find_reserved_keys(value, root=field):
             path, names = found

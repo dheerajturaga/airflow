@@ -69,20 +69,22 @@ describe("Schedule", () => {
   });
 
   it("lists the subscriptions an event-scheduled Dag runs on in its tooltip, fetched once it opens", async () => {
-    const requests: Array<string> = [];
+    const requests: Array<{ dagId: string; kind: string | null }> = [];
+    const subscriptions = [
+      // Not part of the schedule: a task of the same Dag waiting for another event.
+      { ...eventSubscriptions[0], id: 0, kind: "wait", task_id: "wait", type: "check_suite.completed" },
+      ...eventSubscriptions,
+    ];
 
     server.use(
-      http.get("/api/v2/dags/:dagId/eventSubscriptions", ({ params }) => {
-        requests.push(String(params.dagId));
+      http.get("/api/v2/dags/:dagId/eventSubscriptions", ({ params, request }) => {
+        const kind = new URL(request.url).searchParams.get("kind");
+        // As the API answers: without the filter, the subscriptions of every kind.
+        const rows = kind === "schedule" ? eventSubscriptions : subscriptions;
 
-        return HttpResponse.json({
-          event_subscriptions: [
-            ...eventSubscriptions,
-            // Not part of the schedule: a task of the same Dag waiting for another event.
-            { ...eventSubscriptions[0], id: 3, kind: "wait", task_id: "wait", type: "check_suite.completed" },
-          ],
-          total_entries: 3,
-        });
+        requests.push({ dagId: String(params.dagId), kind });
+
+        return HttpResponse.json({ event_subscriptions: rows, total_entries: rows.length });
       }),
     );
     render(
@@ -115,7 +117,8 @@ describe("Schedule", () => {
     expect(tooltip).toHaveTextContent("github / pull_request.reopened");
     expect(tooltip).not.toHaveTextContent("check_suite.completed");
     expect(tooltip).not.toHaveTextContent("limitedList");
-    expect(requests).toEqual(["deploy_preview"]);
+    // The API filters: the wait subscriptions of a Dag with many waiting tasks could fill the first page.
+    expect(requests).toEqual([{ dagId: "deploy_preview", kind: "schedule" }]);
   });
 
   it("says how many subscriptions the tooltip leaves out when the Dag has more than one page of them", async () => {

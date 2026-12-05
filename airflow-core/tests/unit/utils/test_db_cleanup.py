@@ -64,6 +64,7 @@ from airflow.models.dag_version import DagVersion
 from airflow.models.dagbundle import DagBundleModel
 from airflow.models.deadline import Deadline
 from airflow.models.dynamic_region import DynamicRegion
+from airflow.models.event import EventWait
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.task_state_store import TaskStateStoreModel
 from airflow.models.taskinstance import LegacyTaskDataOwner
@@ -276,7 +277,14 @@ class TestDBCleanup:
         history_archive = f"{ARCHIVE_TABLE_PREFIX}task_instance_history__20260929"
         attempt_archives = [
             f"{ARCHIVE_TABLE_PREFIX}{name}__20261005"
-            for name in ("task_instance", "xcom_v2", "rtif_v2", "task_instance_note", "hitl_detail")
+            for name in (
+                "task_instance",
+                "xcom_v2",
+                "rtif_v2",
+                "task_instance_note",
+                "hitl_detail",
+                "event_wait",
+            )
         ]
 
         with create_session() as session:
@@ -1396,6 +1404,7 @@ class TestDBCleanup:
             "dag_processor_work_claim",  # cascade from job
             "deadline_alert",  # cascade from serialized_dag, which cascades from dag_version
             "dynamic_region",  # cascade from dag_run; archived with it, never aged out on its own
+            "event_wait",  # cascade from task_instance; archived with it
             "hitl_detail",  # cascade from task_instance
             "hitl_detail_history",  # cascade from task_instance_history
             "job_team",  # cascade from job
@@ -1748,6 +1757,16 @@ class TestDBCleanup:
         session.execute(
             sa.text("UPDATE xcom_v1 SET timestamp = :future"), {"future": NOW + timedelta(days=30)}
         )
+        session.execute(
+            EventWait.__table__.insert().values(
+                ti_id=CURRENT_ID,
+                source="github",
+                type="pull_request.labeled",
+                match={"pr_number": "42"},
+                match_after=NOW,
+                created_at=NOW + timedelta(days=30),
+            )
+        )
         session.commit()
         owned_tables = [
             "task_instance",
@@ -1758,6 +1777,7 @@ class TestDBCleanup:
             "task_reschedule",
             "task_instance_note",
             "hitl_detail",
+            "event_wait",
         ]
         rows = {
             name: [dict(row) for row in session.execute(sa.text(f"SELECT * FROM {name}")).mappings()]

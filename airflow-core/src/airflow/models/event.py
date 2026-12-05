@@ -19,6 +19,7 @@ from __future__ import annotations
 import enum
 from datetime import datetime
 from typing import TYPE_CHECKING
+from uuid import UUID
 
 import sqlalchemy as sa
 from sqlalchemy import (
@@ -31,6 +32,7 @@ from sqlalchemy import (
     String,
     Table,
     UniqueConstraint,
+    Uuid,
     select,
 )
 from sqlalchemy.dialects.mysql import insert as mysql_insert
@@ -51,6 +53,7 @@ if TYPE_CHECKING:
     from sqlalchemy.sql.elements import ColumnElement, SQLColumnExpression
 
     from airflow.models.dag import DagModel
+    from airflow.models.taskinstance import TaskInstance
 
 
 class EventSubscriptionKind(enum.StrEnum):
@@ -112,6 +115,10 @@ class Event(Base):
         "DagRun",
         secondary=dag_run_event_association_table,
         backref="triggering_events",
+    )
+    # The database sets ``event_wait.event_id`` to NULL when an event is deleted.
+    resolved_waits: Mapped[list[EventWait]] = relationship(
+        "EventWait", back_populates="event", passive_deletes=True
     )
 
     def __repr__(self) -> str:
@@ -204,6 +211,64 @@ class EventDagRunQueue(Base):
     def __repr__(self):
         args = (f"{x.name}={getattr(self, x.name)!r}" for x in self.__mapper__.primary_key)
         return f"{self.__class__.__name__}({', '.join(args)})"
+
+
+class EventWait(Base):
+    """
+    What a task instance parked in ``awaiting_event`` waits for, and the event that resumed it.
+
+    One row per task instance attempt. A task that parks again in the same attempt replaces its
+    row; a retried or cleared attempt has a new task instance id and so gets a row of its own,
+    while the archived attempt keeps the old one. ``match`` holds plain strings only (``FromRun``
+    values are resolved on the worker before the task parks).
+
+    A wait matches the earliest event with its ``source`` and ``type`` whose keys satisfy ``match``
+    and whose ``received_at`` is strictly greater than ``match_after``. A wait is resolved when
+    ``resolved_at`` is set, not when ``event_id`` is: the retention sweep may delete the event of a
+    resolved wait, which sets ``event_id`` back to NULL.
+    """
+
+    ti_id: Mapped[UUID] = mapped_column(Uuid(), primary_key=True, nullable=False)
+    source: Mapped[str] = mapped_column(StringID(), nullable=False)
+    type: Mapped[str] = mapped_column(StringID(), nullable=False)
+    match: Mapped[dict] = mapped_column(sa.JSON(), nullable=False, default={})
+    match_after: Mapped[datetime] = mapped_column(UtcDateTime, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UtcDateTime, default=timezone.utcnow, nullable=False)
+    event_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(UtcDateTime, nullable=True)
+
+    task_instance: Mapped[TaskInstance] = relationship(
+        "TaskInstance", lazy="joined", back_populates="event_wait"
+    )
+    event: Mapped[Event | None] = relationship("Event", lazy="select", back_populates="resolved_waits")
+
+    __tablename__ = "event_wait"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            (ti_id,),
+            ["task_instance.id"],
+            name="event_wait_ti_fkey",
+            ondelete="CASCADE",
+            onupdate="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            (event_id,),
+            ["event.id"],
+            name="event_wait_event_fkey",
+            ondelete="SET NULL",
+        ),
+        # With resolved_at the range holds the unresolved waits of a source and type, which is what
+        # the sweep loads; without it, every wait the pair ever had.
+        Index("idx_event_wait_source_type_resolved_at", source, type, resolved_at),
+        Index("idx_event_wait_event_id", event_id),
+    )
+
+    def __repr__(self) -> str:
+        return (
+            f"{self.__class__.__name__}(ti_id={self.ti_id!r}, source={self.source!r}, type={self.type!r}, "
+            f"match={self.match!r}, match_after={self.match_after!r}, event_id={self.event_id!r}, "
+            f"resolved_at={self.resolved_at!r})"
+        )
 
 
 def build_event_consumed_by_dag_clause(

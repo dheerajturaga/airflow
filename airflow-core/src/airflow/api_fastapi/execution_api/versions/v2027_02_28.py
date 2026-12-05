@@ -33,11 +33,13 @@ from cadwyn import (
 
 from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     DagRun,
+    TIAwaitingEventStatePayload,
     TIRunContext,
     TISuccessStatePayload,
 )
 from airflow.api_fastapi.execution_api.datamodels.variable import VariablePostBody, VariableResponse
 from airflow.api_fastapi.execution_api.datamodels.xcom import GetXcomFilterParams
+from airflow.utils.state import IntermediateTIState
 from airflow.utils.types import DagRunType
 
 
@@ -182,3 +184,19 @@ class AddTriggeringEventsToDagRun(VersionChange):
         """Strip the same fields from the previous-run response, which may be null."""
         if isinstance(response.body, dict):
             _downgrade_event_triggered_dag_run(response.body)
+
+
+class AddAwaitingEventStatePayload(VersionChange):
+    """Add the awaiting_event task instance state transition payload (a task parked until an event arrives)."""
+
+    description = __doc__
+
+    instructions_to_migrate_to_previous_version = (
+        schema(TIAwaitingEventStatePayload).field("state").didnt_exist,
+        schema(TIAwaitingEventStatePayload).field("timeout").didnt_exist,
+        schema(TIAwaitingEventStatePayload).field("next_method").didnt_exist,
+        schema(TIAwaitingEventStatePayload).field("next_kwargs").didnt_exist,
+        schema(TIAwaitingEventStatePayload).field("rendered_map_index").didnt_exist,
+        schema(TIAwaitingEventStatePayload).field("subscription").didnt_exist,
+        enum(IntermediateTIState).didnt_have("AWAITING_EVENT"),
+    )

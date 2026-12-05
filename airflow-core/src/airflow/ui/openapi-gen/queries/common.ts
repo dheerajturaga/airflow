@@ -2,7 +2,7 @@
 
 import { UseQueryResult } from "@tanstack/react-query";
 import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagParsingService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, EventService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
-import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
+import { DagRunState, DagSchedulingState, EventSubscriptionKind, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
 export type AssetServiceGetAssetsDefaultResponse = Awaited<ReturnType<typeof AssetService.getAssets>>;
 export type AssetServiceGetAssetsQueryResult<TData = AssetServiceGetAssetsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useAssetServiceGetAssetsKey = "AssetServiceGetAssets";
@@ -587,11 +587,42 @@ export const UseEventServiceGetEventKeyFn = ({ eventId }: {
 export type EventServiceGetDagEventSubscriptionsDefaultResponse = Awaited<ReturnType<typeof EventService.getDagEventSubscriptions>>;
 export type EventServiceGetDagEventSubscriptionsQueryResult<TData = EventServiceGetDagEventSubscriptionsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useEventServiceGetDagEventSubscriptionsKey = "EventServiceGetDagEventSubscriptions";
-export const UseEventServiceGetDagEventSubscriptionsKeyFn = ({ dagId, limit, offset }: {
+export const UseEventServiceGetDagEventSubscriptionsKeyFn = ({ dagId, kind, limit, offset }: {
   dagId: string;
+  kind?: EventSubscriptionKind;
   limit?: number;
   offset?: number;
-}, queryKey?: Array<unknown>) => [useEventServiceGetDagEventSubscriptionsKey, ...(queryKey ?? [{ dagId, limit, offset }])];
+}, queryKey?: Array<unknown>) => [useEventServiceGetDagEventSubscriptionsKey, ...(queryKey ?? [{ dagId, kind, limit, offset }])];
+export type EventServiceGetTaskInstanceEventWaitDefaultResponse = Awaited<ReturnType<typeof EventService.getTaskInstanceEventWait>>;
+export type EventServiceGetTaskInstanceEventWaitQueryResult<TData = EventServiceGetTaskInstanceEventWaitDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useEventServiceGetTaskInstanceEventWaitKey = "EventServiceGetTaskInstanceEventWait";
+export const UseEventServiceGetTaskInstanceEventWaitKeyFn = ({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
+  dagId: string;
+  dagRunId: string;
+  mapIndex: number;
+  regionId?: string;
+  regionIndex?: number;
+  taskId: string;
+}, queryKey?: Array<unknown>) => [useEventServiceGetTaskInstanceEventWaitKey, ...(queryKey ?? [{ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }])];
+export type EventServiceGetEventWaitsDefaultResponse = Awaited<ReturnType<typeof EventService.getEventWaits>>;
+export type EventServiceGetEventWaitsQueryResult<TData = EventServiceGetEventWaitsDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
+export const useEventServiceGetEventWaitsKey = "EventServiceGetEventWaits";
+export const UseEventServiceGetEventWaitsKeyFn = ({ dagId, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, resolved, source, taskId, teams, type, waiting }: {
+  dagId: string;
+  dagRunId: string;
+  limit?: number;
+  mapIndex?: number;
+  offset?: number;
+  orderBy?: string[];
+  regionId?: string;
+  regionIndex?: number;
+  resolved?: boolean;
+  source?: string;
+  taskId?: string;
+  teams?: string[];
+  type?: string;
+  waiting?: boolean;
+}, queryKey?: Array<unknown>) => [useEventServiceGetEventWaitsKey, ...(queryKey ?? [{ dagId, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, resolved, source, taskId, teams, type, waiting }])];
 export type ExtraLinksServiceGetExtraLinksDefaultResponse = Awaited<ReturnType<typeof ExtraLinksService.getExtraLinks>>;
 export type ExtraLinksServiceGetExtraLinksQueryResult<TData = ExtraLinksServiceGetExtraLinksDefaultResponse, TError = unknown> = UseQueryResult<TData, TError>;
 export const useExtraLinksServiceGetExtraLinksKey = "ExtraLinksServiceGetExtraLinks";

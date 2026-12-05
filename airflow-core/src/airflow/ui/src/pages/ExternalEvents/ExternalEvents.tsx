@@ -24,7 +24,12 @@ import { useSearchParams } from "react-router-dom";
 
 import { useEventServiceGetEvents } from "openapi/queries";
 import { $CreateEventBody } from "openapi/requests/schemas.gen";
-import type { DagRunEventReference, DagRunState, EventSummaryResponse } from "openapi/requests/types.gen";
+import type {
+  DagRunEventReference,
+  DagRunState,
+  EventSummaryResponse,
+  TaskInstanceEventWaitReference,
+} from "openapi/requests/types.gen";
 
 import { RouterLink } from "src/system-components";
 
@@ -45,6 +50,7 @@ import {
   useFiltersHandler,
   type FilterableSearchParamsKeys,
 } from "src/utils";
+import { getTaskInstanceLink } from "src/utils/links";
 
 type EventRow = { row: { original: EventSummaryResponse } };
 
@@ -80,6 +86,42 @@ const TriggeredRuns = ({ runs }: { readonly runs: Array<DagRunEventReference> })
     onlyItem.label
   ) : (
     <ListPopover items={items} noun={translate("dagRun", { count: items.length })} />
+  );
+};
+
+/**
+ * The task instances an event resumed, which waited for it. Narrowed by the API like the runs above,
+ * so nothing is said about an empty list here either.
+ */
+const ResumedTaskInstances = ({ waits }: { readonly waits: Array<TaskInstanceEventWaitReference> }) => {
+  const { t: translate } = useTranslation("common");
+  const items = waits.map((wait) => ({
+    key: `${wait.dag_id}/${wait.run_id}/${wait.task_id}/${wait.map_index}/${wait.region_id}/${wait.region_index}`,
+    label: (
+      <RouterLink
+        to={getTaskInstanceLink({
+          dag_id: wait.dag_id,
+          dag_run_id: wait.run_id,
+          map_index: wait.map_index,
+          region_id: wait.region_id,
+          region_index: wait.region_index,
+          task_id: wait.task_id,
+        })}
+      >
+        {`${wait.dag_id} / ${wait.task_id}${wait.map_index >= 0 ? ` [${wait.map_index}]` : ""}`}
+      </RouterLink>
+    ),
+  }));
+  const [onlyItem] = items;
+
+  if (onlyItem === undefined) {
+    return undefined;
+  }
+
+  return items.length === 1 ? (
+    onlyItem.label
+  ) : (
+    <ListPopover items={items} noun={translate("taskInstance", { count: items.length })} />
   );
 };
 
@@ -122,6 +164,12 @@ const createColumns = (translate: TFunction): Array<ColumnDef<DataTableFeatures,
     cell: ({ row: { original } }: EventRow) => <TriggeredRuns runs={original.triggered_dagruns} />,
     enableSorting: false,
     header: translate("events.columns.triggeredRuns"),
+  },
+  {
+    accessorKey: "resolved_waits",
+    cell: ({ row: { original } }: EventRow) => <ResumedTaskInstances waits={original.resolved_waits} />,
+    enableSorting: false,
+    header: translate("events.columns.resumedTaskInstances"),
   },
 ];
 

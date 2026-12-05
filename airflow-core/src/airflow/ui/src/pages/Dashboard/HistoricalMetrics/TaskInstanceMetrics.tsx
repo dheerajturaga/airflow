@@ -44,6 +44,7 @@ const TASK_STATES: Array<keyof TaskInstanceStateCount> = [
   "upstream_failed",
   "deferred",
   "awaiting_input",
+  "awaiting_event",
   "no_status",
 ];
 

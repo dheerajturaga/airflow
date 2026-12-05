@@ -28,6 +28,7 @@ const (
 	TypeAssetResult                 = "AssetResult"
 	TypeAssetStateStoreResult       = "AssetStateStoreResult"
 	TypeAssetsByAliasResult         = "AssetsByAliasResult"
+	TypeAwaitEventTask              = "AwaitEventTask"
 	TypeAwaitInputTask              = "AwaitInputTask"
 	TypeClearAssetStateStoreByName  = "ClearAssetStateStoreByName"
 	TypeClearAssetStateStoreByURI   = "ClearAssetStateStoreByUri"
@@ -135,6 +136,9 @@ func EnsureType(m any) any {
 		return b
 	case AssetsByAliasResult:
 		b.Type = TypeAssetsByAliasResult
+		return b
+	case AwaitEventTask:
+		b.Type = TypeAwaitEventTask
 		return b
 	case AwaitInputTask:
 		b.Type = TypeAwaitInputTask

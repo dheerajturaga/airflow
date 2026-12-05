@@ -89,6 +89,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskInstanceState,
     TaskStatesResponse,
     TaskStateStoreResponse,
+    TIAwaitingEventStatePayload,
     TIAwaitingInputStatePayload,
     TIDeferredStatePayload,
     TIRescheduleStatePayload,
@@ -978,6 +979,12 @@ class AwaitInputTask(TIAwaitingInputStatePayload):
     type: Literal["AwaitInputTask"] = "AwaitInputTask"
 
 
+class AwaitEventTask(TIAwaitingEventStatePayload):
+    """Park a task instance until a matching event arrives, without a trigger."""
+
+    type: Literal["AwaitEventTask"] = "AwaitEventTask"
+
+
 class RetryTask(TIRetryStatePayload):
     """Update a task instance state to up_for_retry."""
 
@@ -1361,7 +1368,8 @@ class GetDag(BaseModel):
 
 
 ToSupervisor = Annotated[
-    AwaitInputTask
+    AwaitEventTask
+    | AwaitInputTask
     | ClearAssetStateStoreByName
     | ClearAssetStateStoreByUri
     | ClearTaskStateStore

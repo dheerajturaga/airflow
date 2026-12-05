@@ -177,6 +177,7 @@ Generated from capabilities.yaml by the update-go-sdk-readme-matrix prek hook: e
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | airflow.TriggerDagRun with Deferrable only; resumes in the Go runtime |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
+| state: `awaiting_event` | MAY | ✗ | – | – | runtime does not emit AwaitEventTask yet |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 
 <!-- END AUTO-GENERATED LANG-SDK COMPAT MATRIX -->

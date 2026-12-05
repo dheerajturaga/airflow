@@ -36,8 +36,10 @@ def match_keys(match: Mapping[str, Any], keys: Mapping[str, str]) -> bool:
     Tell whether an event's correlation ``keys`` satisfy a subscription's ``match``.
 
     Every ``match`` entry must equal the event key of the same name, so an empty ``match``
-    matches every event. A ``FromRun`` value stands for a value of a run's conf, which is not
-    known at ingest, so it never matches here; no stored subscription has one yet.
+    matches every event. A ``FromRun`` value stands for a value of a run's conf, which this
+    function does not know, so it never matches here. Only an ``event_subscription`` row of the
+    kind ``wait`` holds one, and those rows are not matched against events: the worker resolves
+    ``FromRun`` before the task parks, so the ``match`` of an ``event_wait`` row is plain strings.
     """
     return all(
         not is_from_run(expected) and name in keys and keys[name] == expected

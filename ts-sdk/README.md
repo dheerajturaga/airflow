@@ -162,6 +162,7 @@ Generated from capabilities.yaml by the update-ts-sdk-readme-matrix prek hook: e
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | triggerDagRun with deferrable only |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✓ | 3.4.0 | 1.0.0 | approval() / hitl() in a Dag definition |
+| state: `awaiting_event` | MAY | ✗ | – | – | runtime does not emit AwaitEventTask yet |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 
 <!-- END AUTO-GENERATED LANG-SDK COMPAT MATRIX -->

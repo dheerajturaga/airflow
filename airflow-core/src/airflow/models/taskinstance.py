@@ -118,7 +118,8 @@ from airflow.models.dynamic_region import (
     public_region_filter,
 )
 
-# Import HITLDetail at runtime so SQLAlchemy can resolve the relationship
+# Import EventWait and HITLDetail at runtime so SQLAlchemy can resolve the relationships
+from airflow.models.event import EventWait  # noqa: F401
 from airflow.models.hitl import HITLDetail  # noqa: F401
 from airflow.models.log import Log
 from airflow.models.task_state_store import TaskStateStoreModel
@@ -1377,6 +1378,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
         uselist=False,
     )
     hitl_detail = relationship("HITLDetail", lazy="raise", uselist=False, passive_deletes=True)
+    event_wait = relationship(
+        "EventWait", lazy="raise", uselist=False, passive_deletes=True, back_populates="task_instance"
+    )
 
     run_after = association_proxy("dag_run", "run_after")
     logical_date = association_proxy("dag_run", "logical_date")
@@ -3246,9 +3250,9 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
 
     def get_num_active_task_instances(self, *, same_dagrun: bool = False, session: Session) -> int:
         """
-        Count active (running, deferred, or awaiting-input) TIs for this task from the DB.
+        Count active (running, deferred, awaiting-input or awaiting-event) TIs for this task from the DB.
 
-        Deferred and awaiting-input TIs are included because they are still logically
+        Deferred, awaiting-input and awaiting-event TIs are included because they are still logically
         in-flight and must count against max_active_tis_per_dag / max_active_tis_per_dagrun.
 
         :meta private:
@@ -3258,6 +3262,7 @@ class TaskInstance(Base, LoggingMixin, BaseWorkload):
                 TaskInstanceState.RUNNING,
                 TaskInstanceState.DEFERRED,
                 TaskInstanceState.AWAITING_INPUT,
+                TaskInstanceState.AWAITING_EVENT,
             ],
             same_dagrun=same_dagrun,
             session=session,

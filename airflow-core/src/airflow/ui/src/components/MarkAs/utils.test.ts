@@ -36,6 +36,7 @@ describe("canMarkTaskInstanceAsSkipped", () => {
     "deferred",
     "restarting",
     "awaiting_input",
+    "awaiting_event",
     "success",
     "failed",
     "skipped",

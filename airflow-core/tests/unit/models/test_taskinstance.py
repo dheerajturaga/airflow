@@ -2227,6 +2227,35 @@ class TestTaskInstance:
         assert ti1.get_num_active_task_instances(session=session) == 2
         assert ti2.get_num_active_task_instances(session=session) == 2
 
+    def test_get_num_active_task_instances_includes_awaiting_event(self, dag_maker, create_task_instance):
+        session = settings.Session()
+
+        ti1 = create_task_instance(
+            dag_id="test_get_num_active_task_instances_awaiting_event", task_id="task1", session=session
+        )
+
+        logical_date = DEFAULT_DATE + datetime.timedelta(days=1)
+        dr = dag_maker.create_dagrun(
+            logical_date=logical_date,
+            run_type=DagRunType.MANUAL,
+            state=None,
+            run_id="2",
+            session=session,
+            data_interval=(logical_date, logical_date),
+            run_after=logical_date,
+            triggered_by=DagRunTriggeredByType.TEST,
+        )
+        ti2 = dr.task_instances[0]
+        ti2.task = ti1.task
+
+        ti1.state = TaskInstanceState.RUNNING
+        ti2.state = TaskInstanceState.AWAITING_EVENT
+        session.commit()
+
+        assert ti1.get_num_active_task_instances(session=session) == 2
+        assert ti2.get_num_active_task_instances(session=session) == 2
+        assert ti2.get_num_active_task_instances(same_dagrun=True, session=session) == 1
+
     def test_log_url(self, create_task_instance):
         ti = create_task_instance(dag_id="my_dag", task_id="op", logical_date=timezone.datetime(2018, 1, 1))
 
@@ -4114,7 +4143,7 @@ def test_defer_task_skips_trigger_team_name_when_multi_team_disabled(
 class TestTaskInstanceRelationships:
     @pytest.mark.parametrize(
         "attr",
-        ["rendered_task_instance_fields", "hitl_detail"],
+        ["rendered_task_instance_fields", "hitl_detail", "event_wait"],
     )
     def test_noload_relationships_raise_without_joinedload(self, dag_maker, session, attr):
         """Accessing lazy='raise' relationships without joinedload should raise."""

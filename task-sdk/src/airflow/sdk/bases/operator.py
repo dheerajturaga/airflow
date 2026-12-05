@@ -65,7 +65,7 @@ from airflow.sdk.definitions._internal.types import NOTSET, validate_instance_ar
 from airflow.sdk.definitions.edges import EdgeModifier
 from airflow.sdk.definitions.mappedoperator import OperatorPartial, validate_mapping_kwargs
 from airflow.sdk.definitions.param import ParamsDict
-from airflow.sdk.exceptions import RemovedInAirflow4Warning
+from airflow.sdk.exceptions import RemovedInAirflow4Warning, TaskAwaitingEvent
 
 # Databases do not support arbitrary precision integers, so we need to limit the range of priority weights.
 # postgres: -2147483648 to +2147483647 (see https://www.postgresql.org/docs/current/datatype-numeric.html)
@@ -93,6 +93,7 @@ if TYPE_CHECKING:
     from airflow.sdk.bases.operatorlink import BaseOperatorLink
     from airflow.sdk.definitions.context import Context
     from airflow.sdk.definitions.dag import DAG
+    from airflow.sdk.definitions.event import EventSubscription
     from airflow.sdk.definitions.operator_resources import Resources
     from airflow.sdk.definitions.retry_policy import RetryPolicy
     from airflow.sdk.definitions.taskgroup import TaskGroup
@@ -1702,6 +1703,39 @@ class BaseOperator(AbstractOperator, metaclass=BaseOperatorMeta):
         from airflow.sdk.exceptions import TaskDeferred
 
         raise TaskDeferred(trigger=trigger, method_name=method_name, kwargs=kwargs, timeout=timeout)
+
+    def wait_for_event(
+        self,
+        *,
+        subscription: EventSubscription,
+        timeout: timedelta | int | float | None = None,
+        method_name: str = "execute_complete",
+        kwargs: dict[str, Any] | None = None,
+    ) -> NoReturn:
+        """
+        Park this task until Airflow receives an event that matches ``subscription``.
+
+        This is achieved by raising a special exception (TaskAwaitingEvent) which is caught in the main
+        _execute_task wrapper. A parked task holds no worker slot and no trigger. When a matching event
+        arrives the task resumes in ``method_name(context, event=<the event>, **kwargs)``; when
+        ``timeout`` passes first, ``event`` is ``{"error": ..., "error_type": "timeout"}`` instead, and
+        the method is expected to raise :class:`~airflow.sdk.exceptions.EventTimeoutError`.
+
+        :param subscription: The events to wait for. A :class:`~airflow.sdk.FromRun` value in its
+            ``match`` is read from the conf of this task's Dag run.
+        :param timeout: How long to wait, as a ``timedelta`` or a number of seconds. ``None`` waits
+            without a limit.
+        :param method_name: The method of this operator that resumes the task.
+        :param kwargs: Extra keyword arguments for that method.
+        """
+        if subscription.conf:
+            raise ValueError(
+                "A subscription a task waits on cannot have a conf mapping: conf entries are filled "
+                "from the event only when the subscription is the schedule of a Dag"
+            )
+        raise TaskAwaitingEvent(
+            subscription=subscription, method_name=method_name, kwargs=kwargs, timeout=timeout
+        )
 
     def resume_execution(self, next_method: str, next_kwargs: dict[str, Any] | None, context: Context):
         """Entrypoint method called by the Task Runner (instead of execute) when this task is resumed."""

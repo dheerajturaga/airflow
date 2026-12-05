@@ -34,6 +34,7 @@ export const STATE_PRIORITY: Array<string> = [
   "restarting",
   "deferred",
   "awaiting_input",
+  "awaiting_event",
   "queued",
   "scheduled",
   "success",

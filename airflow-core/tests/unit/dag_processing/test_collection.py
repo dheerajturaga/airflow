@@ -83,6 +83,7 @@ from airflow.sdk import (
     AssetAll,
     AssetAndTimeSchedule,
     AssetWatcher,
+    BaseOperator,
     EventSubscription,
     FromRun,
 )
@@ -809,6 +810,31 @@ class TestAssetModelOperationSyncAssetActive:
         assert orm_assets["myasset", "file://myasset/"].active is None, "should not activate due to conflict"
 
 
+class WaitDeclaringOperator(BaseOperator):
+    """Declare the events the task waits for when the Dag is parsed, as a wait operator does."""
+
+    def __init__(
+        self,
+        *,
+        subscription: EventSubscription | None = None,
+        fallback_subscription: EventSubscription | None = None,
+        attempt_label: str = "",
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.subscription = subscription
+        self.fallback_subscription = fallback_subscription
+        self.attempt_label = attempt_label
+
+    @property
+    def event_wait_subscriptions(self) -> list[EventSubscription]:
+        return [
+            subscription
+            for subscription in (self.subscription, self.fallback_subscription)
+            if subscription is not None
+        ]
+
+
 @pytest.mark.db_test
 class TestEventSubscriptionOperation:
     @staticmethod
@@ -983,6 +1009,142 @@ class TestEventSubscriptionOperation:
             "repo": "apache/airflow",
             "pr_number": {"__type": "from_run", "key": "pr_number"},
         }
+
+    @staticmethod
+    def get_rows_by_task(session, dag_id: str) -> list[EventSubscriptionModel]:
+        """Return the rows of the Dag itself first, then those of its tasks in task and source order."""
+        rows = session.scalars(select(EventSubscriptionModel).where(EventSubscriptionModel.dag_id == dag_id))
+        return sorted(rows, key=lambda row: (row.task_id or "", row.source))
+
+    def test_wait_subscriptions_are_written(self, session):
+        checks = EventSubscription(
+            source="github", type="check_suite.completed", match={"repo": "apache/airflow"}
+        )
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+        with DAG(dag_id="deploy_preview", schedule=None) as dag:
+            WaitDeclaringOperator(
+                task_id="wait_for_checks", subscription=checks, fallback_subscription=finished
+            )
+            WaitDeclaringOperator.partial(task_id="wait_for_jobs", subscription=finished).expand(
+                attempt_label=["first", "second"]
+            )
+            WaitDeclaringOperator(task_id="waits_for_nothing")
+            EmptyOperator(task_id="deploy")
+
+        self.parse(dag)
+
+        rows = self.get_rows_by_task(session, "deploy_preview")
+        assert [
+            (row.dag_id, row.task_id, row.kind, row.source, row.type, row.match, row.conf) for row in rows
+        ] == [
+            ("deploy_preview", "wait_for_checks", "wait", "dbt_cloud", "job.finished", {}, {}),
+            (
+                "deploy_preview",
+                "wait_for_checks",
+                "wait",
+                "github",
+                "check_suite.completed",
+                {"repo": "apache/airflow"},
+                {},
+            ),
+            ("deploy_preview", "wait_for_jobs", "wait", "dbt_cloud", "job.finished", {}, {}),
+        ]
+        assert all(row.created_at is not None for row in rows)
+
+    @pytest.mark.parametrize("mapped", [pytest.param(False, id="task"), pytest.param(True, id="mapped-task")])
+    def test_wait_row_keeps_from_run_tagged_and_has_no_conf(self, mapped, session):
+        checks = EventSubscription(
+            source="github",
+            type="check_suite.completed",
+            match={"repo": "apache/airflow", "pr_number": FromRun("pr_number")},
+            conf={"sha": "check_suite.head_sha"},
+        )
+        with DAG(dag_id="wait_for_checks", schedule=None) as dag:
+            if mapped:
+                WaitDeclaringOperator.partial(task_id="wait", subscription=checks).expand(
+                    attempt_label=["first", "second"]
+                )
+            else:
+                WaitDeclaringOperator(task_id="wait", subscription=checks)
+
+        self.parse(dag)
+
+        (row,) = self.get_rows_by_task(session, "wait_for_checks")
+        assert (row.task_id, row.kind) == ("wait", "wait")
+        assert row.match == {
+            "repo": "apache/airflow",
+            "pr_number": {"__type": "from_run", "key": "pr_number"},
+        }
+        assert row.conf == {}
+
+    def test_schedule_and_wait_rows_of_one_dag_are_separate_rows(self, session):
+        """The same subscription as the schedule and as the wait of two tasks is three rows."""
+        labeled = EventSubscription(source="github", type="pull_request.labeled", match={"label": "preview"})
+
+        def build_dag() -> DAG:
+            with DAG(dag_id="deploy_preview", schedule=labeled) as dag:
+                WaitDeclaringOperator(task_id="wait_once", subscription=labeled)
+                WaitDeclaringOperator(
+                    task_id="wait_twice", subscription=labeled, fallback_subscription=labeled
+                )
+            return dag
+
+        self.parse(build_dag())
+
+        rows = self.get_rows_by_task(session, "deploy_preview")
+        assert [(row.task_id, row.kind, row.source, row.match) for row in rows] == [
+            (None, "schedule", "github", {"label": "preview"}),
+            ("wait_once", "wait", "github", {"label": "preview"}),
+            ("wait_twice", "wait", "github", {"label": "preview"}),
+        ]
+
+        self.parse(build_dag())
+        assert [row.id for row in self.get_rows_by_task(session, "deploy_preview")] == [
+            row.id for row in rows
+        ]
+
+    def test_reparse_replaces_changed_wait_rows_and_removes_dropped_ones(self, session):
+        labeled = EventSubscription(source="github", type="pull_request.labeled")
+        checks = EventSubscription(source="github", type="check_suite.completed")
+        finished = EventSubscription(source="dbt_cloud", type="job.finished")
+
+        def build_dag(wait_for_checks: EventSubscription | None, *, with_wait_for_job: bool) -> DAG:
+            with DAG(dag_id="deploy_preview", schedule=labeled) as dag:
+                WaitDeclaringOperator(task_id="wait_for_checks", subscription=wait_for_checks)
+                if with_wait_for_job:
+                    WaitDeclaringOperator.partial(task_id="wait_for_job", subscription=finished).expand(
+                        attempt_label=["first", "second"]
+                    )
+            return dag
+
+        self.parse(build_dag(checks, with_wait_for_job=True))
+        first_ids = {
+            (row.task_id, row.type): row.id for row in self.get_rows_by_task(session, "deploy_preview")
+        }
+        assert first_ids.keys() == {
+            (None, "pull_request.labeled"),
+            ("wait_for_checks", "check_suite.completed"),
+            ("wait_for_job", "job.finished"),
+        }
+
+        rerequested = EventSubscription(source="github", type="check_suite.rerequested")
+        self.parse(build_dag(rerequested, with_wait_for_job=True))
+        second_ids = {
+            (row.task_id, row.type): row.id for row in self.get_rows_by_task(session, "deploy_preview")
+        }
+        assert second_ids.keys() == {
+            (None, "pull_request.labeled"),
+            ("wait_for_checks", "check_suite.rerequested"),
+            ("wait_for_job", "job.finished"),
+        }
+        assert second_ids[None, "pull_request.labeled"] == first_ids[None, "pull_request.labeled"]
+        assert second_ids["wait_for_job", "job.finished"] == first_ids["wait_for_job", "job.finished"]
+
+        # One task stops waiting and the other is removed from the Dag.
+        self.parse(build_dag(None, with_wait_for_job=False))
+        assert [
+            (row.task_id, row.kind, row.id) for row in self.get_rows_by_task(session, "deploy_preview")
+        ] == [(None, "schedule", first_ids[None, "pull_request.labeled"])]
 
     def test_dags_without_subscriptions_take_the_empty_fast_path(self, session):
         dags = {

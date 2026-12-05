@@ -51,6 +51,7 @@ class IntermediateTIState(StrEnum):
     UP_FOR_RESCHEDULE = "up_for_reschedule"
     DEFERRED = "deferred"
     AWAITING_INPUT = "awaiting_input"
+    AWAITING_EVENT = "awaiting_event"
 
 
 class TaskInstanceState(StrEnum):
@@ -80,6 +81,7 @@ class TaskInstanceState(StrEnum):
     SKIPPED = TerminalTIState.SKIPPED  # Skipped by branching or some other mechanism
     DEFERRED = IntermediateTIState.DEFERRED  # Deferrable operator waiting on a trigger
     AWAITING_INPUT = IntermediateTIState.AWAITING_INPUT  # Parked waiting for human input (HITL)
+    AWAITING_EVENT = IntermediateTIState.AWAITING_EVENT  # Parked waiting for an external event
 
 
 class DagRunState(StrEnum):
@@ -126,6 +128,7 @@ class State:
     SKIPPED = TaskInstanceState.SKIPPED
     DEFERRED = TaskInstanceState.DEFERRED
     AWAITING_INPUT = TaskInstanceState.AWAITING_INPUT
+    AWAITING_EVENT = TaskInstanceState.AWAITING_EVENT
 
     finished_dr_states: frozenset[DagRunState] = frozenset([DagRunState.SUCCESS, DagRunState.FAILED])
     unfinished_dr_states: frozenset[DagRunState] = frozenset([DagRunState.QUEUED, DagRunState.RUNNING])
@@ -154,6 +157,7 @@ class State:
         TaskInstanceState.SCHEDULED: "tan",
         TaskInstanceState.DEFERRED: "mediumpurple",
         TaskInstanceState.AWAITING_INPUT: "darkorange",
+        TaskInstanceState.AWAITING_EVENT: "steelblue",
     }
 
     @classmethod
@@ -198,6 +202,7 @@ class State:
             TaskInstanceState.UP_FOR_RESCHEDULE,
             TaskInstanceState.DEFERRED,
             TaskInstanceState.AWAITING_INPUT,
+            TaskInstanceState.AWAITING_EVENT,
         ]
     )
     """

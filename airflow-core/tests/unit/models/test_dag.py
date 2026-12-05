@@ -35,6 +35,7 @@ import jinja2
 import pendulum
 import pytest
 import time_machine
+import uuid6
 from sqlalchemy import delete, func, inspect, select, update
 
 from airflow import settings
@@ -43,6 +44,16 @@ from airflow._shared.timezones import timezone
 from airflow._shared.timezones.timezone import datetime as datetime_tz
 from airflow.configuration import conf
 from airflow.dag_processing.dagbag import BundleDagBag, DagBag
+from airflow.events.manager import EventManager
+from airflow.events.waits import (
+    EventPosition,
+    EventReadingState,
+    ResumedWaits,
+    WaitMatch,
+    build_timeout_payload,
+    expire_event_waits,
+    find_wait_matches,
+)
 from airflow.exceptions import AirflowException, DagNotPartitionedError, InvalidPartitionKeyError
 from airflow.models.asset import (
     AssetAliasModel,
@@ -65,7 +76,7 @@ from airflow.models.dagbundle import DagBundleModel
 from airflow.models.dagrun import DagRun
 from airflow.models.deadline_alert import DeadlineAlert as DeadlineAlertModel
 from airflow.models.dynamic_region import DynamicRegion
-from airflow.models.event import Event, EventDagRunQueue
+from airflow.models.event import Event, EventDagRunQueue, EventWait
 from airflow.models.hitl import HITLDetail
 from airflow.models.serialized_dag import SerializedDagModel
 from airflow.models.taskinstance import TaskInstance as TI
@@ -74,12 +85,14 @@ from airflow.models.variable import Variable
 from airflow.models.xcom import XComModel
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.empty import EmptyOperator
+from airflow.providers.standard.operators.event import WaitForEventOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import (
     DAG,
     BaseOperator,
     CronPartitionTimetable,
     EventSubscription,
+    FromRun,
     PartitionedAtRuntime,
     TaskGroup,
     Variable as SdkVariable,
@@ -93,10 +106,12 @@ from airflow.sdk.definitions._internal.loop import create_loop
 from airflow.sdk.definitions._internal.templater import NativeEnvironment, SandboxedEnvironment
 from airflow.sdk.definitions.asset import Asset, AssetAlias, AssetAll, AssetAny
 from airflow.sdk.definitions.callback import AsyncCallback
+from airflow.sdk.definitions.dag import _resume_event_waits
 from airflow.sdk.definitions.deadline import DeadlineAlert, DeadlineReference
 from airflow.sdk.definitions.param import Param
-from airflow.sdk.exceptions import TaskAwaitingInput
+from airflow.sdk.exceptions import EventTimeoutError, TaskAwaitingInput
 from airflow.sdk.execution_time.hitl import upsert_hitl_detail
+from airflow.sdk.serde import deserialize as serde_deserialize
 from airflow.serialization.definitions.dag import SerializedDAG
 from airflow.serialization.encoders import coerce_to_core_timetable
 from airflow.serialization.serialized_objects import LazyDeserializedDAG
@@ -2804,6 +2819,342 @@ my_postgres_conn:
         deadline_times.sort()
         expected_times.sort()
         assert deadline_times == expected_times
+
+
+class TestDagTestEventWaits:
+    """dag.test() runs no scheduler, so its own loop resumes the tasks that wait for an event."""
+
+    WAIT_LOG = (
+        "Waiting for an event for task wait (map_index=-1): "
+        "source=github type=check_suite.completed match={'pr': '42'}"
+    )
+
+    @pytest.fixture(autouse=True)
+    def clear_db(self):
+        clear_db_events()
+        clear_db_runs()
+        clear_db_dags()
+        yield
+        clear_db_events()
+        clear_db_runs()
+        clear_db_dags()
+
+    @staticmethod
+    def _make_waiting_dag(dag_id, resume_calls, timeout=None):
+        """Build a Dag whose single task waits for the check suite of the pull request in the run conf."""
+
+        class WaitForCheckSuiteOperator(BaseOperator):
+            def execute(self, context):
+                self.wait_for_event(
+                    subscription=EventSubscription(
+                        source="github",
+                        type="check_suite.completed",
+                        match={"pr": FromRun("pr_number")},
+                    ),
+                    timeout=timeout,
+                )
+
+            def execute_complete(self, context, event):
+                resume_calls.append(event)
+                if "error" in event:
+                    raise EventTimeoutError(event["error"])
+                return event["id"]
+
+        dag = DAG(dag_id=dag_id, schedule=None, start_date=DEFAULT_DATE)
+        with dag:
+            WaitForCheckSuiteOperator(task_id="wait")
+        sync_dag_to_db(dag)
+        return dag
+
+    @staticmethod
+    def _add_check_suite_event(session, pr_number: str) -> Event:
+        event = Event(
+            source="github",
+            type="check_suite.completed",
+            dedup_key=f"check-suite-{pr_number}",
+            keys={"pr": pr_number},
+            payload={"conclusion": "success"},
+        )
+        session.add(event)
+        session.flush()
+        return event
+
+    @pytest.mark.execution_timeout(60)
+    @mock.patch("airflow.events.waits.expire_event_waits", autospec=True, side_effect=expire_event_waits)
+    @mock.patch("airflow.events.waits.find_wait_matches", autospec=True, side_effect=find_wait_matches)
+    def test_dag_test_resumes_a_waiting_task_when_a_matching_event_is_registered(
+        self, mock_find_wait_matches, mock_expire_event_waits, testing_dag_bundle, monkeypatch, caplog
+    ):
+        """
+        A task that parks in AWAITING_EVENT is resumed by dag.test() itself once an event that
+        satisfies its wait is registered from outside (here through an independent session, the
+        way the API server stores an event).
+
+        The loop's time.sleep is the synchronization point: patching it to register the events
+        keeps the test deterministic, with no real-time waits.
+        """
+        resume_calls: list = []
+        dag = self._make_waiting_dag("test_dag_test_event_wait", resume_calls)
+        registered: list[int] = []
+        spins = 0
+
+        def register_events_once_parked(seconds):
+            nonlocal spins
+            spins += 1
+            assert spins < 50, "dag.test() never resumed the task that waits for an event"
+            # The second spin: the loop has then found nothing twice, and must have logged once.
+            if spins != 2:
+                return
+            with create_session(scoped=False) as external_session:
+                parked_ti_id = external_session.scalar(
+                    select(TI.id).where(
+                        TI.dag_id == "test_dag_test_event_wait",
+                        TI.task_id == "wait",
+                        TI.state == TaskInstanceState.AWAITING_EVENT,
+                    )
+                )
+                assert parked_ti_id is not None
+                self._add_check_suite_event(external_session, "7")
+                registered.append(self._add_check_suite_event(external_session, "42").id)
+
+        monkeypatch.setattr(time, "sleep", register_events_once_parked)
+
+        with caplog.at_level(logging.INFO, logger="airflow.sdk.definitions.dag"):
+            dr = dag.test(run_conf={"pr_number": 42})
+
+        ti = dr.get_task_instance("wait")
+        assert ti is not None
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert [(event["id"], event["keys"], event["payload"]) for event in resume_calls] == [
+            (registered[0], {"pr": "42"}, {"conclusion": "success"})
+        ]
+        with create_session() as session:
+            wait = session.scalar(select(EventWait).where(EventWait.ti_id == ti.id))
+            assert (wait.match, wait.event_id) == ({"pr": "42"}, registered[0])
+            assert wait.resolved_at is not None
+        # Only the waits of this run are resolved or timed out: the database can hold other runs.
+        assert {call.kwargs["dag_run_id"] for call in mock_find_wait_matches.call_args_list} == {dr.id}
+        # One reading state for the whole run: the events are not read from the start every second.
+        reading_states = [call.kwargs["state"] for call in mock_find_wait_matches.call_args_list]
+        assert len(reading_states) > 1
+        assert isinstance(reading_states[0], EventReadingState)
+        assert all(state is reading_states[0] for state in reading_states)
+        assert {call.kwargs["dag_run_id"] for call in mock_expire_event_waits.call_args_list} == {dr.id}
+        # Said once what the task waits for, although the loop found nothing twice.
+        assert [
+            entry["event"]
+            for entry in caplog.entries
+            if str(entry["event"]).startswith("Waiting for an event")
+        ] == [self.WAIT_LOG]
+        assert not [entry for entry in caplog.entries if str(entry["event"]).startswith("No tasks to run")]
+
+    @mock.patch("airflow.events.waits.expire_event_waits", autospec=True, return_value=(0, 0, 0))
+    @mock.patch("airflow.events.waits.resume_matched_waits", autospec=True)
+    @mock.patch("airflow.events.waits.find_wait_matches", autospec=True)
+    def test_dag_test_reads_the_event_of_a_match_it_could_not_apply_again(
+        self, mock_find_wait_matches, mock_resume_matched_waits, mock_expire_event_waits, session
+    ):
+        received_at = DEFAULT_DATE + timedelta(hours=1)
+        applied, unapplied = (
+            WaitMatch(uuid6.uuid7(), event_id, received_at, "github", "check_suite.completed")
+            for event_id in (11, 12)
+        )
+        mock_find_wait_matches.return_value = [applied, unapplied]
+        mock_resume_matched_waits.return_value = ResumedWaits({applied.ti_id}, set())
+        state = EventReadingState()
+        state.advance(unapplied.pair, EventPosition(received_at + timedelta(minutes=5), 20))
+
+        assert _resume_event_waits(7, state=state, session=session) is True
+
+        mock_find_wait_matches.assert_called_once_with(session=session, state=state, dag_run_id=7)
+        assert state.get_position(unapplied.pair) == EventPosition(received_at, 11)
+
+    @pytest.mark.execution_timeout(60)
+    def test_dag_test_resumes_at_once_when_a_matching_event_is_already_stored(
+        self, testing_dag_bundle, monkeypatch, session
+    ):
+        """The API server resumes the task instead of parking it, and dag.test() must not undo that."""
+        resume_calls: list = []
+        dag = self._make_waiting_dag("test_dag_test_event_wait_early", resume_calls)
+        event_id = self._add_check_suite_event(session, "42").id
+        session.commit()
+
+        def fail_on_sleep(seconds):
+            raise AssertionError("dag.test() waited although a matching event was already stored")
+
+        monkeypatch.setattr(time, "sleep", fail_on_sleep)
+
+        # A wait matches the events received after the run's run_after.
+        dr = dag.test(run_after=DEFAULT_DATE, run_conf={"pr_number": "42"})
+
+        ti = dr.get_task_instance("wait")
+        assert ti is not None
+        assert ti.state == TaskInstanceState.SUCCESS
+        assert [event["id"] for event in resume_calls] == [event_id]
+
+    @pytest.mark.execution_timeout(60)
+    def test_dag_test_fails_a_waiting_task_when_its_timeout_passes(self, testing_dag_bundle, monkeypatch):
+        resume_calls: list = []
+        dag = self._make_waiting_dag(
+            "test_dag_test_event_wait_timeout", resume_calls, timeout=timedelta(seconds=0)
+        )
+        spins = 0
+
+        def count_spins(seconds):
+            nonlocal spins
+            spins += 1
+            assert spins < 50, "dag.test() never applied the timeout of the wait"
+
+        monkeypatch.setattr(time, "sleep", count_spins)
+
+        dr = dag.test(run_conf={"pr_number": "42"})
+
+        ti = dr.get_task_instance("wait")
+        assert ti is not None
+        assert ti.state == TaskInstanceState.FAILED
+        assert resume_calls == [build_timeout_payload()]
+        assert dr.state == DagRunState.FAILED
+
+    @staticmethod
+    def _make_export_dag(dag_id, function_calls, failures, timeout=None):
+        """Build a Dag whose operator task and decorated task both wait for the export of the run's dataset."""
+        subscription = EventSubscription(
+            source="warehouse", type="export.finished", match={"dataset": FromRun("dataset")}
+        )
+
+        def record_failure(context):
+            failures.append((context["ti"].task_id, context["exception"]))
+
+        dag = DAG(dag_id=dag_id, schedule=None, start_date=DEFAULT_DATE)
+        with dag:
+            WaitForEventOperator(
+                task_id="wait_for_export",
+                subscription=subscription,
+                timeout=timeout,
+                on_failure_callback=record_failure,
+            )
+
+            @task_decorator.wait_for_event(
+                subscription=subscription, timeout=timeout, on_failure_callback=record_failure
+            )
+            def count_exported_rows(event, unit):
+                function_calls.append(event)
+                return f"{event['payload']['rows']} {unit}"
+
+            count_exported_rows(unit="rows")
+        sync_dag_to_db(dag)
+        return dag
+
+    @pytest.mark.execution_timeout(120)
+    def test_dag_test_runs_the_standard_wait_tasks_with_the_event_registered_meanwhile(
+        self, testing_dag_bundle, monkeypatch
+    ):
+        """
+        End to end: ``WaitForEventOperator`` and ``@task.wait_for_event`` park through the in-process
+        Execution API, an event stored through ``EventManager`` while both wait resumes them, the
+        operator returns the event and the function is called with it.
+        """
+        function_calls: list = []
+        failures: list = []
+        dag = self._make_export_dag("test_dag_test_standard_event_waits", function_calls, failures)
+        registered: list[Event] = []
+        spins = 0
+
+        def register_events_once_parked(seconds):
+            nonlocal spins
+            spins += 1
+            assert spins < 50, "dag.test() never resumed the tasks that wait for an event"
+            if registered:
+                return
+            with create_session(scoped=False) as external_session:
+                parked_task_ids = external_session.scalars(
+                    select(TI.task_id).where(
+                        TI.dag_id == "test_dag_test_standard_event_waits",
+                        TI.state == TaskInstanceState.AWAITING_EVENT,
+                    )
+                ).all()
+                assert sorted(parked_task_ids) == ["count_exported_rows", "wait_for_export"]
+                for dataset, rows in (("customers", 5), ("orders", 3)):
+                    registration = EventManager().register_event(
+                        source="warehouse",
+                        type="export.finished",
+                        dedup_key=f"export-{dataset}",
+                        keys={"dataset": dataset},
+                        payload={"rows": rows},
+                        occurred_at=None,
+                        session=external_session,
+                    )
+                    external_session.flush()
+                    external_session.expunge(registration.event)
+                    registered.append(registration.event)
+
+        monkeypatch.setattr(time, "sleep", register_events_once_parked)
+
+        dr = dag.test(run_conf={"dataset": "orders"})
+
+        assert dr.state == DagRunState.SUCCESS
+        assert failures == []
+        orders_event = registered[1]
+        expected_event = {
+            "id": orders_event.id,
+            "source": "warehouse",
+            "type": "export.finished",
+            "keys": {"dataset": "orders"},
+            "payload": {"rows": 3},
+            "occurred_at": None,
+            "received_at": orders_event.received_at,
+        }
+        assert function_calls == [expected_event]
+        ti = dr.get_task_instance("wait_for_export")
+        assert ti is not None
+        # Read through the model, the XCom is still in the serde encoding a worker decodes.
+        assert serde_deserialize(ti.xcom_pull(task_ids="wait_for_export")) == expected_event
+        assert ti.xcom_pull(task_ids="count_exported_rows") == "3 rows"
+        with create_session() as session:
+            resolved = session.execute(
+                select(TI.task_id, EventWait.match, EventWait.event_id)
+                .join(EventWait, EventWait.ti_id == TI.id)
+                .where(TI.dag_id == dag.dag_id)
+                .order_by(TI.task_id)
+            ).all()
+        assert resolved == [
+            ("count_exported_rows", {"dataset": "orders"}, orders_event.id),
+            ("wait_for_export", {"dataset": "orders"}, orders_event.id),
+        ]
+
+    @pytest.mark.execution_timeout(120)
+    def test_dag_test_fails_the_standard_wait_tasks_whose_event_never_arrives(
+        self, testing_dag_bundle, monkeypatch
+    ):
+        function_calls: list = []
+        failures: list = []
+        dag = self._make_export_dag(
+            "test_dag_test_standard_event_waits_timeout",
+            function_calls,
+            failures,
+            timeout=timedelta(seconds=0),
+        )
+        spins = 0
+
+        def count_spins(seconds):
+            nonlocal spins
+            spins += 1
+            assert spins < 50, "dag.test() never applied the timeout of the waits"
+
+        monkeypatch.setattr(time, "sleep", count_spins)
+
+        dr = dag.test(run_conf={"dataset": "orders"})
+
+        assert dr.state == DagRunState.FAILED
+        assert {ti.task_id: ti.state for ti in dr.get_task_instances()} == {
+            "wait_for_export": TaskInstanceState.FAILED,
+            "count_exported_rows": TaskInstanceState.FAILED,
+        }
+        assert function_calls == []
+        assert sorted((task_id, type(error), str(error)) for task_id, error in failures) == [
+            ("count_exported_rows", EventTimeoutError, build_timeout_payload()["error"]),
+            ("wait_for_export", EventTimeoutError, build_timeout_payload()["error"]),
+        ]
 
 
 class TestDagModel:

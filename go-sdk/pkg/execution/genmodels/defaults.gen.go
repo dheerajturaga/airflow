@@ -20,6 +20,17 @@ package genmodels
 
 import "github.com/vmihailenco/msgpack/v5"
 
+// DecodeMsgpack applies AwaitEventTask's schema defaults that msgpack would otherwise skip.
+func (m *AwaitEventTask) DecodeMsgpack(dec *msgpack.Decoder) error {
+	type alias AwaitEventTask
+	v := alias{State: "awaiting_event"}
+	if err := dec.Decode(&v); err != nil {
+		return err
+	}
+	*m = AwaitEventTask(v)
+	return nil
+}
+
 // DecodeMsgpack applies AwaitInputTask's schema defaults that msgpack would otherwise skip.
 func (m *AwaitInputTask) DecodeMsgpack(dec *msgpack.Decoder) error {
 	type alias AwaitInputTask

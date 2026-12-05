@@ -35,7 +35,7 @@ from functools import cache
 from itertools import chain
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import TYPE_CHECKING, Any, NamedTuple, cast
+from typing import TYPE_CHECKING, Any, ClassVar, NamedTuple, cast
 
 import lazy_object_proxy
 from packaging.requirements import InvalidRequirement, Requirement
@@ -189,6 +189,11 @@ class PythonOperator(BaseAsyncOperator):
     # since we won't mutate the arguments, we should just do the shallow copy
     # there are some cases we can't deepcopy the objects(e.g protobuf).
     shallow_copy_attrs: Sequence[str] = ("python_callable", "op_kwargs")
+
+    # ``resume_with_input`` hands the answer to the callable by calling ``execute`` again. A subclass
+    # whose ``execute`` does something else than run the callable sets this to False, and
+    # ``request_input()`` then refuses the task when it asks.
+    supports_request_input: ClassVar[bool] = True
 
     def __init__(
         self,

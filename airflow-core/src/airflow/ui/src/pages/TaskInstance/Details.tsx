@@ -40,6 +40,7 @@ import { useTaskInstanceView } from "src/hooks/useTaskInstanceView";
 import { isStatePending, useAutoRefresh, useDurationFormat } from "src/utils";
 
 import { BlockingDeps } from "./BlockingDeps";
+import { EventWaitInfo } from "./EventWaitInfo";
 import { ExtraLinks } from "./ExtraLinks";
 import { TriggererInfo } from "./TriggererInfo";
 import { stateReasonDisplay } from "./stateReason";
@@ -160,6 +161,10 @@ export const Details = () => {
       {taskInstance !== undefined && (taskInstance.trigger ?? taskInstance.triggerer_job) ? (
         <TriggererInfo taskInstance={taskInstance} />
       ) : undefined}
+      {/* The wait read is the one of the current attempt, so it does not show under an earlier try. */}
+      {taskInstance === undefined || tryNumber !== taskInstance.try_number ? undefined : (
+        <EventWaitInfo refetchInterval={refetchInterval} taskInstance={taskInstance} />
+      )}
       <Table.Root striped>
         <Table.Body>
           <Table.Row>

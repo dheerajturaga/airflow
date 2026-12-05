@@ -89,7 +89,14 @@ from airflow.api_fastapi.common.parameters.event import (
     QueryEventDedupKeyFilter as QueryEventDedupKeyFilter,
     QueryEventReceivedAtRangeFilter as QueryEventReceivedAtRangeFilter,
     QueryEventSourceFilter as QueryEventSourceFilter,
+    QueryEventSubscriptionKindFilter as QueryEventSubscriptionKindFilter,
     QueryEventTypeFilter as QueryEventTypeFilter,
+    QueryEventWaitMapIndexFilter as QueryEventWaitMapIndexFilter,
+    QueryEventWaitResolvedFilter as QueryEventWaitResolvedFilter,
+    QueryEventWaitSourceFilter as QueryEventWaitSourceFilter,
+    QueryEventWaitTaskIdFilter as QueryEventWaitTaskIdFilter,
+    QueryEventWaitTypeFilter as QueryEventWaitTypeFilter,
+    QueryEventWaitWaitingFilter as QueryEventWaitWaitingFilter,
 )
 from airflow.api_fastapi.common.parameters.filter import (
     FilterOptionEnum as FilterOptionEnum,

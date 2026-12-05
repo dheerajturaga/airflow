@@ -342,6 +342,84 @@
       "title": "AssetsByAliasResult",
       "type": "object"
     },
+    "AwaitEventTask": {
+      "additionalProperties": false,
+      "description": "Park a task instance until a matching event arrives, without a trigger.",
+      "properties": {
+        "state": {
+          "const": "awaiting_event",
+          "default": "awaiting_event",
+          "title": "State",
+          "type": "string"
+        },
+        "timeout": {
+          "anyOf": [
+            {
+              "format": "duration",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timeout"
+        },
+        "next_method": {
+          "title": "Next Method",
+          "type": "string"
+        },
+        "next_kwargs": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/JsonValue"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Next Kwargs"
+        },
+        "rendered_map_index": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Rendered Map Index"
+        },
+        "subscription": {
+          "$ref": "#/$defs/TIEventWaitSubscription"
+        },
+        "type": {
+          "const": "AwaitEventTask",
+          "default": "AwaitEventTask",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "next_method",
+        "subscription"
+      ],
+      "title": "AwaitEventTask",
+      "type": "object"
+    },
     "AwaitInputTask": {
       "additionalProperties": false,
       "description": "Park a task instance awaiting human input (Human-in-the-loop), without a trigger.",
@@ -4273,6 +4351,47 @@
       "title": "TICount",
       "type": "object"
     },
+    "TIEventWaitSubscription": {
+      "additionalProperties": false,
+      "description": "The event a parked task instance waits for, with every ``FromRun`` value resolved by the worker.",
+      "properties": {
+        "source": {
+          "maxLength": 250,
+          "minLength": 1,
+          "pattern": "^[\\x21-\\x7E]{1,250}$",
+          "title": "Source",
+          "type": "string"
+        },
+        "type": {
+          "maxLength": 250,
+          "minLength": 1,
+          "pattern": "^[\\x21-\\x7E]{1,250}$",
+          "title": "Type",
+          "type": "string"
+        },
+        "match": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "type": "string"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": {},
+          "title": "Match"
+        }
+      },
+      "required": [
+        "source",
+        "type"
+      ],
+      "title": "TIEventWaitSubscription",
+      "type": "object"
+    },
     "TaskBreadcrumbsResult": {
       "properties": {
         "breadcrumbs": {
@@ -4399,7 +4518,8 @@
         "upstream_failed",
         "skipped",
         "deferred",
-        "awaiting_input"
+        "awaiting_input",
+        "awaiting_event"
       ],
       "title": "TaskInstanceState",
       "type": "string"

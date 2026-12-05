@@ -82,6 +82,7 @@ from airflow.callbacks.callback_requests import (
 from airflow.configuration import conf
 from airflow.dag_processing.bundles.base import BundleUsageTrackingManager
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
+from airflow.events import waits as event_waits
 from airflow.exceptions import (
     AirflowConfigException,
     DagNotFound,
@@ -195,7 +196,14 @@ TASK_STUCK_IN_QUEUED_RESCHEDULE_EVENT = "stuck in queued reschedule"
 """:meta private:"""
 
 TI_METRIC_STATES = frozenset(
-    {State.SCHEDULED, State.QUEUED, State.RUNNING, State.DEFERRED, State.AWAITING_INPUT}
+    {
+        State.SCHEDULED,
+        State.QUEUED,
+        State.RUNNING,
+        State.DEFERRED,
+        State.AWAITING_INPUT,
+        State.AWAITING_EVENT,
+    }
 )
 """:meta private:"""
 
@@ -391,7 +399,7 @@ class ConcurrencyMap:
         """
         Return the active task instances of a task in all runs of its Dag, and in one Dag run.
 
-        Active includes DEFERRED and AWAITING_INPUT, and the task instances counted with
+        Active includes DEFERRED, AWAITING_INPUT and AWAITING_EVENT, and the task instances counted with
         ``add_selected_task_instance``. The Dag's counts are loaded first if needed.
         """
         if dag_id not in self._dags_with_task_counts:
@@ -512,8 +520,9 @@ def _select_current_dr_task_concurrency() -> Select[str, str, int]:
     """
     Count the task instances of each Dag run that count towards its ``max_active_tasks``.
 
-    Only states that hold a worker slot count (``EXECUTION_STATES``); DEFERRED and AWAITING_INPUT are
-    in-flight but parked. ``ConcurrencyMap.load`` and the candidate query share this definition.
+    Only states that hold a worker slot count (``EXECUTION_STATES``); DEFERRED, AWAITING_INPUT and
+    AWAITING_EVENT are in-flight but parked. ``ConcurrencyMap.load`` and the candidate query share this
+    definition.
     """
     return (
         select(TI.dag_id, TI.run_id, func.count("*").label("task_per_dr_count"))
@@ -616,6 +625,12 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
         # each scheduler writes its own row, so a Dag gets one row per scheduler per episode.
         self._partition_cap_reported_dag_ids: set[str] = set()
         self._dag_id_to_team_name: dict[str, str | None] = {}
+        # How far `resolve_event_waits` has read the events of each (source, type) pair that tasks
+        # wait for. Process-local: HA schedulers each read the events themselves, and a restarted
+        # scheduler reads every pair again from the time its oldest waiting task parked. Until
+        # that has caught up, the tasks waiting for the pair resume later than the sweep interval,
+        # and `check_awaiting_event_timeouts` leaves their timeouts for later, for a limited time.
+        self._event_wait_reading_state = event_waits.EventReadingState()
 
         self.executors: list[BaseExecutor] = executors if executors else ExecutorLoader.init_executors()
         self.executor: BaseExecutor = self.executors[0]
@@ -2713,6 +2728,16 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
             conf.getfloat("scheduler", "trigger_timeout_check_interval", fallback=15.0),
             self.check_awaiting_input_timeouts,
         )
+
+        timers.call_regular_interval(
+            conf.getfloat("scheduler", "trigger_timeout_check_interval", fallback=15.0),
+            self.check_awaiting_event_timeouts,
+        )
+
+        event_sweep_interval = conf.getfloat("events", "sweep_interval")
+        # A delay of 0 would make ``timers.run`` repeat the sweep without ever returning.
+        if event_sweep_interval > 0:
+            timers.call_regular_interval(event_sweep_interval, self.resolve_event_waits, non_fatal=True)
 
         timers.call_regular_interval(
             30,
@@ -5088,6 +5113,95 @@ class SchedulerJobRunner(BaseJobRunner, LoggingMixin):
                         num_failed,
                         num_unresumable,
                     )
+
+    @provide_session
+    def check_awaiting_event_timeouts(
+        self, max_retries: int = MAX_DB_RETRIES, *, session: Session = NEW_SESSION
+    ) -> None:
+        """
+        Resume the tasks parked in AWAITING_EVENT whose timeout has passed.
+
+        A task for which a matching event was stored in the meantime resumes with that event. Any
+        other resumes with a timeout error, so that its operator fails it on a worker. One run handles
+        a bounded number of tasks, the most overdue first, and leaves the rest to the next run.
+
+        While ``resolve_event_waits`` has not read the events of the source and type a task waits for
+        to their end, as before its next run, after a scheduler restart or while that sweep is behind,
+        the timeout of the task is left to a later run: the last look for an event then only has to
+        read what that sweep has not read. A timeout is not left for longer than
+        ``TIMEOUT_DEFERRAL_LIMIT`` after it passed, so that a sweep that fails or stays behind does not
+        keep tasks from timing out. With the sweep turned off nothing is left for later, and the look
+        reads every event of the source and type received since the task parked.
+        """
+        # With the sweep off no source and type is ever read, so waiting for it would only delay
+        # every timeout.
+        state = self._event_wait_reading_state if conf.getfloat("events", "sweep_interval") > 0 else None
+        for attempt in run_with_db_retries(max_retries, logger=self.log):
+            with attempt:
+                num_resolved, num_timed_out, num_unresumable = event_waits.expire_event_waits(
+                    session=session, state=state
+                )
+                if num_resolved:
+                    stats.incr("event.waits_resolved", num_resolved)
+                if num_timed_out:
+                    stats.incr("event.waits_timed_out", num_timed_out)
+                if num_resolved or num_timed_out or num_unresumable:
+                    self.log.info(
+                        "AWAITING_EVENT timeout sweep: %i resumed with an event, %i timed out, "
+                        "%i could not be resumed",
+                        num_resolved,
+                        num_timed_out,
+                        num_unresumable,
+                    )
+
+    def resolve_event_waits(self) -> None:
+        """
+        Resume the tasks parked in AWAITING_EVENT for which a matching event has been stored.
+
+        The sweep reads the events stored since its previous run for the (source, type) pairs that
+        tasks wait for, and resumes the matched tasks in chunks. It opens its own session rather than
+        taking one, because it commits every chunk. Reading and resuming each stop after
+        ``SWEEP_TIME_BUDGET`` seconds, so a backlog does not stall the scheduler loop.
+
+        A match that was not applied, because the time ran out, another transaction holds the task
+        instance, or the task instance or the event changed in between, is looked for again by the next
+        run: its pair is moved back to just before its event, and counts as not read to its end until
+        a run gets there. When the sweep fails, the reading state stays as it was before the sweep
+        started.
+        """
+        state = self._event_wait_reading_state.copy()
+        num_resumed = num_unresumable = 0
+        with create_session() as session:
+            matches = event_waits.find_wait_matches(session=session, state=state)
+            unapplied: list[event_waits.WaitMatch] = []
+            deadline = time.monotonic() + event_waits.SWEEP_TIME_BUDGET
+            for start in range(0, len(matches), event_waits.RESOLVE_CHUNK_SIZE):
+                if start and time.monotonic() >= deadline:
+                    unapplied.extend(matches[start:])
+                    break
+                chunk = matches[start : start + event_waits.RESOLVE_CHUNK_SIZE]
+                resumed, unresumable = event_waits.resume_matched_waits(chunk, session=session)
+                # Each chunk is its own transaction, so the row locks of a large backlog are never
+                # held for the whole sweep.
+                session.commit()
+                if resumed:
+                    stats.incr("event.waits_resolved", len(resumed))
+                num_resumed += len(resumed)
+                num_unresumable += len(unresumable)
+                unapplied.extend(
+                    match for match in chunk if match.ti_id not in resumed and match.ti_id not in unresumable
+                )
+        for match in unapplied:
+            state.move_back_before(match.pair, match.position)
+        self._event_wait_reading_state = state
+        if num_resumed or num_unresumable:
+            self.log.info(
+                "AWAITING_EVENT resolve sweep: %i resumed with an event, %i could not be resumed",
+                num_resumed,
+                num_unresumable,
+            )
+        if unapplied:
+            self.log.debug("Left %d matched event waits to the next sweep", len(unapplied))
 
     # [START find_and_purge_task_instances_without_heartbeats]
     def _find_and_purge_task_instances_without_heartbeats(self) -> None:
