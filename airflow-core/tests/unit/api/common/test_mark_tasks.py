@@ -81,6 +81,36 @@ def test_set_dag_run_state_to_failed(dag_maker: DagMaker[SerializedDAG]):
 
 
 @pytest.mark.parametrize(
+    ("set_dag_run_state", "expected_state"),
+    [
+        pytest.param(set_dag_run_state_to_failed, TaskInstanceState.FAILED, id="failed"),
+        pytest.param(set_dag_run_state_to_success, TaskInstanceState.SUCCESS, id="success"),
+    ],
+)
+def test_set_dag_run_state_ends_task_waiting_for_event_like_a_running_task(
+    dag_maker: DagMaker[SerializedDAG], set_dag_run_state, expected_state
+):
+    with dag_maker("TEST_DAG_WAITING") as dag:
+        EmptyOperator(task_id="waiting")
+        EmptyOperator(task_id="pending")
+    dr = dag_maker.create_dagrun()
+    for ti in dr.get_task_instances():
+        if ti.task_id == "waiting":
+            ti.set_state(TaskInstanceState.AWAITING_EVENT)
+    dag_maker.session.flush()
+
+    updated_tis, killed_tis = set_dag_run_state(
+        dag=dag, run_id=dr.run_id, commit=True, session=dag_maker.session
+    )
+
+    assert {ti.task_id: ti.state for ti in updated_tis} == {
+        "waiting": expected_state,
+        "pending": TaskInstanceState.SKIPPED,
+    }
+    assert [ti.task_id for ti in killed_tis] == ["waiting"]
+
+
+@pytest.mark.parametrize(
     "unfinished_state", sorted([state for state in State.unfinished if state is not None])
 )
 def test_set_dag_run_state_to_success_unfinished_teardown(

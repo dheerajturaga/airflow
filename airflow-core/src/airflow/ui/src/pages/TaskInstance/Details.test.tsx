@@ -18,18 +18,33 @@
  */
 import "@testing-library/jest-dom/vitest";
 import { render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { MemoryRouter } from "react-router-dom";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TaskInstanceHistoryResponse, TaskInstanceResponse } from "openapi/requests/types.gen";
 
+import { TimezoneProvider } from "src/context/timezone";
 import i18n from "src/i18n/config";
-import { Wrapper } from "src/utils/Wrapper";
+import { BaseWrapper, Wrapper } from "src/utils/Wrapper";
 
 import commonLocale from "../../../public/i18n/locales/en/common.json";
 import { Details } from "./Details";
 
 // Sibling panels each fetch their own data and are unrelated to the row under test.
 vi.mock("./BlockingDeps", () => ({ BlockingDeps: () => undefined }));
+vi.mock("./EventWaitInfo", () => ({
+  EventWaitInfo: ({
+    refetchInterval,
+    taskInstance,
+  }: {
+    readonly refetchInterval: number | false;
+    readonly taskInstance: TaskInstanceResponse;
+  }) => (
+    <div data-refetch-interval={refetchInterval} data-testid="event-wait-info">
+      {taskInstance.state}
+    </div>
+  ),
+}));
 vi.mock("./ExtraLinks", () => ({ ExtraLinks: () => undefined }));
 vi.mock("./TriggererInfo", () => ({ TriggererInfo: () => undefined }));
 vi.mock("src/components/DagVersionDetails", () => ({ DagVersionDetails: () => undefined }));
@@ -39,6 +54,7 @@ vi.mock("src/hooks/useShowTeam", () => ({ useShowTeam: () => false }));
 
 const mockTaskInstance = vi.fn<() => TaskInstanceResponse | undefined>();
 const mockTryInstance = vi.fn<() => TaskInstanceHistoryResponse | undefined>();
+const mockAutoRefresh = vi.fn<() => number | false>(() => false);
 
 vi.mock("openapi/queries", async () => {
   const actual = await vi.importActual("openapi/queries");
@@ -53,7 +69,7 @@ vi.mock("openapi/queries", async () => {
 vi.mock("src/utils", async () => {
   const actual = await vi.importActual("src/utils");
 
-  return { ...actual, useAutoRefresh: () => false };
+  return { ...actual, useAutoRefresh: () => mockAutoRefresh() };
 });
 
 const buildTaskInstance = (overrides: Partial<TaskInstanceResponse>): TaskInstanceResponse =>
@@ -174,5 +190,43 @@ describe("Details loop context", () => {
 
     expect(within(iterationRow).getByText("2")).toBeInTheDocument();
     expect(screen.getByText(i18n.t("common:mapIndex"))).toBeInTheDocument();
+  });
+});
+
+describe("Details event wait", () => {
+  afterEach(() => {
+    mockAutoRefresh.mockReturnValue(false);
+  });
+
+  it("hands the current task instance to the panel that shows what it waits for", () => {
+    renderDetails(buildTaskInstance({ state: "awaiting_event" }));
+
+    expect(screen.getByTestId("event-wait-info")).toHaveTextContent("awaiting_event");
+  });
+
+  it("leaves the panel out while an earlier try is selected", () => {
+    mockTaskInstance.mockReturnValue(buildTaskInstance({ state: "awaiting_event", try_number: 3 }));
+    mockTryInstance.mockReturnValue(undefined);
+
+    render(
+      <BaseWrapper>
+        <MemoryRouter initialEntries={["/?try_number=2"]}>
+          <TimezoneProvider>
+            <Details />
+          </TimezoneProvider>
+        </MemoryRouter>
+      </BaseWrapper>,
+    );
+
+    expect(screen.queryByTestId("event-wait-info")).not.toBeInTheDocument();
+  });
+
+  // The panel decides when to read again: the wait of a finished task instance can be out of date.
+  it("gives the panel the refresh interval for a finished task instance too", () => {
+    mockAutoRefresh.mockReturnValue(5000);
+
+    renderDetails(buildTaskInstance({ state: "success" }));
+
+    expect(screen.getByTestId("event-wait-info")).toHaveAttribute("data-refetch-interval", "5000");
   });
 });

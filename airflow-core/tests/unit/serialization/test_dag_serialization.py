@@ -69,6 +69,7 @@ from airflow.sdk import (
     AssetAlias,
     BaseHook,
     EventSubscription,
+    FromRun,
     TaskGroup,
     TriggerRule,
     WeightRule,
@@ -91,7 +92,7 @@ from airflow.security import permissions
 from airflow.serialization.definitions.assets import SerializedAssetUniqueKey
 from airflow.serialization.definitions.baseoperator import SerializedBaseOperator
 from airflow.serialization.definitions.dag import SerializedDAG
-from airflow.serialization.definitions.event import SerializedEventSubscription
+from airflow.serialization.definitions.event import SerializedEventSubscription, SerializedFromRun
 from airflow.serialization.definitions.mappedoperator import SerializedMappedOperator
 from airflow.serialization.definitions.notset import NOTSET
 from airflow.serialization.definitions.operatorlink import XComOperatorLink
@@ -4629,6 +4630,141 @@ def test_lazy_deserialized_dag_event_subscriptions_empty_without_event_schedule(
     assert LazyDeserializedDAG.from_dag(dag).event_subscriptions == []
 
 
+class WaitDeclaringOperator(BaseOperator):
+    """Declare the events the task waits for when the Dag is parsed, as a wait operator does."""
+
+    def __init__(
+        self,
+        *,
+        subscription: EventSubscription | None = None,
+        fallback_subscription: EventSubscription | None = None,
+        attempt_label: str = "",
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.subscription = subscription
+        self.fallback_subscription = fallback_subscription
+        self.attempt_label = attempt_label
+
+    @property
+    def event_wait_subscriptions(self) -> list[EventSubscription]:
+        return [
+            subscription
+            for subscription in (self.subscription, self.fallback_subscription)
+            if subscription is not None
+        ]
+
+
+WAIT_SUBSCRIPTIONS = [
+    EventSubscription(
+        source="github",
+        type="check_suite.completed",
+        match={"repo": "apache/airflow", "pr_number": FromRun("pr_number")},
+    ),
+    EventSubscription(source="dbt_cloud", type="job.finished"),
+]
+SERIALIZED_WAIT_SUBSCRIPTIONS = [
+    {
+        "source": "github",
+        "type": "check_suite.completed",
+        "match": {"repo": "apache/airflow", "pr_number": {"__type": "from_run", "key": "pr_number"}},
+        "conf": {},
+    },
+    {"source": "dbt_cloud", "type": "job.finished", "match": {}, "conf": {}},
+]
+DECODED_WAIT_SUBSCRIPTIONS = [
+    SerializedEventSubscription(
+        source="github",
+        type="check_suite.completed",
+        match={"repo": "apache/airflow", "pr_number": SerializedFromRun("pr_number")},
+    ),
+    SerializedEventSubscription(source="dbt_cloud", type="job.finished"),
+]
+
+
+def get_serialized_tasks(serialized: dict) -> dict[str, dict]:
+    return {task["__var"]["task_id"]: task["__var"] for task in serialized["dag"]["tasks"]}
+
+
+def test_operator_event_wait_subscriptions_round_trip():
+    with DAG(dag_id="test_event_wait", start_date=datetime(2023, 1, 1), schedule=None) as dag:
+        WaitDeclaringOperator(
+            task_id="wait_for_checks",
+            subscription=WAIT_SUBSCRIPTIONS[0],
+            fallback_subscription=WAIT_SUBSCRIPTIONS[1],
+        )
+        WaitDeclaringOperator(task_id="wait_for_job", subscription=WAIT_SUBSCRIPTIONS[1])
+
+    serialized = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(serialized)
+    serialized_tasks = get_serialized_tasks(serialized)
+    all_encoded = [{"__type": "event_subscription", **encoded} for encoded in SERIALIZED_WAIT_SUBSCRIPTIONS]
+    assert serialized_tasks["wait_for_checks"]["_event_wait_subscriptions"] == all_encoded
+    assert serialized_tasks["wait_for_job"]["_event_wait_subscriptions"] == all_encoded[1:]
+
+    deserialized = DagSerialization.from_json(DagSerialization.to_json(dag))
+    assert deserialized.task_dict["wait_for_checks"]._event_wait_subscriptions == all_encoded
+    assert deserialized.task_dict["wait_for_job"]._event_wait_subscriptions == all_encoded[1:]
+    assert LazyDeserializedDAG.from_dag(dag).event_wait_subscriptions == [
+        ("wait_for_checks", DECODED_WAIT_SUBSCRIPTIONS[0]),
+        ("wait_for_checks", DECODED_WAIT_SUBSCRIPTIONS[1]),
+        ("wait_for_job", DECODED_WAIT_SUBSCRIPTIONS[1]),
+    ]
+    assert DagSerialization.validate_serialized_dag(serialized).task_ids == [
+        "wait_for_checks",
+        "wait_for_job",
+    ]
+
+
+@pytest.mark.parametrize(
+    "operator_class",
+    [
+        pytest.param(BaseOperator, id="cannot_declare"),
+        pytest.param(WaitDeclaringOperator, id="declares_nothing"),
+    ],
+)
+def test_operator_without_event_wait_subscriptions_serializes_without_the_key(operator_class):
+    with DAG(dag_id="test_no_event_wait", start_date=datetime(2023, 1, 1), schedule=None) as dag:
+        operator_class(task_id="extract")
+
+    serialized = DagSerialization.to_dict(dag)
+
+    assert "_event_wait_subscriptions" not in get_serialized_tasks(serialized)["extract"]
+    assert DagSerialization.from_dict(serialized).task_dict["extract"]._event_wait_subscriptions is None
+    assert LazyDeserializedDAG.from_dag(dag).event_wait_subscriptions == []
+
+
+def test_mapped_operator_event_wait_subscriptions_round_trip():
+    with DAG(dag_id="test_mapped_event_wait", start_date=datetime(2023, 1, 1), schedule=None) as dag:
+        WaitDeclaringOperator.partial(
+            task_id="wait_for_checks",
+            subscription=WAIT_SUBSCRIPTIONS[0],
+            fallback_subscription=WAIT_SUBSCRIPTIONS[1],
+        ).expand(attempt_label=["first", "second"])
+        # Only a run knows which subscriptions these mapped task instances get.
+        WaitDeclaringOperator.partial(task_id="wait_per_subscription").expand(subscription=WAIT_SUBSCRIPTIONS)
+
+    serialized = DagSerialization.to_dict(dag)
+    DagSerialization.validate_schema(serialized)
+    serialized_tasks = get_serialized_tasks(serialized)
+    assert "_event_wait_subscriptions" not in serialized_tasks["wait_for_checks"]
+    assert serialized_tasks["wait_for_checks"]["partial_kwargs"]["subscription"] == {
+        "__type": "event_subscription",
+        "__var": SERIALIZED_WAIT_SUBSCRIPTIONS[0],
+    }
+
+    deserialized = DagSerialization.from_json(DagSerialization.to_json(dag))
+    assert deserialized.task_dict["wait_for_checks"]._event_wait_subscriptions is None
+    assert LazyDeserializedDAG.from_dag(dag).event_wait_subscriptions == [
+        ("wait_for_checks", DECODED_WAIT_SUBSCRIPTIONS[0]),
+        ("wait_for_checks", DECODED_WAIT_SUBSCRIPTIONS[1]),
+    ]
+    assert DagSerialization.validate_serialized_dag(serialized).task_ids == [
+        "wait_for_checks",
+        "wait_per_subscription",
+    ]
+
+
 def dummy_callback():
     pass
 
@@ -5569,6 +5705,74 @@ class TestValidateSerializedDag:
         error = (
             "Dag 'checked_dag' has an invalid timetable: Event subscription conf contains reserved "
             "serialization keys: __type. These keys are reserved for internal use."
+        )
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    @staticmethod
+    def _serialize_with_wait(*, mapped: bool) -> tuple[dict, dict]:
+        """Return a serialized Dag and, inside it, the encoded event wait subscription of its task."""
+        subscription = EventSubscription(source="github", type="push")
+        with DAG(dag_id="checked_dag", schedule=None) as dag:
+            if mapped:
+                WaitDeclaringOperator.partial(task_id="wait", subscription=subscription).expand(
+                    attempt_label=["first", "second"]
+                )
+            else:
+                WaitDeclaringOperator(task_id="wait", subscription=subscription)
+        data = DagSerialization.to_dict(dag)
+        task = data["dag"]["tasks"][0]["__var"]
+        if mapped:
+            return data, task["partial_kwargs"]["subscription"]["__var"]
+        return data, task["_event_wait_subscriptions"][0]
+
+    @pytest.mark.parametrize("mapped", [pytest.param(False, id="task"), pytest.param(True, id="mapped-task")])
+    @pytest.mark.parametrize(
+        ("change", "reason"),
+        [
+            pytest.param(
+                {"source": "x" * 251},
+                "Event subscription source must be 1 to 250 printable ASCII characters without spaces",
+                id="source-too-long",
+            ),
+            pytest.param(
+                {"type": "a b\x00"},
+                "Event subscription type must be 1 to 250 printable ASCII characters without spaces",
+                id="type-with-space-and-nul",
+            ),
+            pytest.param(
+                {"match": {"": "apache/airflow"}},
+                "Event subscription match keys must be non-empty strings",
+                id="match-empty-key",
+            ),
+            pytest.param(
+                {"match": {"__type": "Pointer"}},
+                "Event subscription match contains reserved serialization keys: __type. "
+                "These keys are reserved for internal use, so no event can carry them.",
+                id="match-reserved-name",
+            ),
+            pytest.param(
+                {"conf": {"pr_number": "pull_request.number"}},
+                "A subscription a task waits on cannot have a conf mapping",
+                id="conf",
+            ),
+        ],
+    )
+    def test_rejects_an_event_wait_subscription_the_sdk_would_not_build(self, mapped, change, reason):
+        data, encoded_subscription = self._serialize_with_wait(mapped=mapped)
+        encoded_subscription.update(change)
+
+        error = f"Dag 'checked_dag' has an invalid event wait subscription in task 'wait': {reason}"
+        with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
+            DagSerialization.validate_serialized_dag(data)
+
+    def test_rejects_an_event_wait_subscription_that_is_not_one(self):
+        data, encoded_subscription = self._serialize_with_wait(mapped=False)
+        encoded_subscription["__type"] = "from_run"
+
+        error = (
+            "Dag 'checked_dag' cannot be deserialized: "
+            "ValueError: deserialization not implemented for DAT 'from_run'"
         )
         with pytest.raises(DeserializationError, match=f"^{re.escape(error)}$"):
             DagSerialization.validate_serialized_dag(data)

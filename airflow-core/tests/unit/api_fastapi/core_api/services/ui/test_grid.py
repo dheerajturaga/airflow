@@ -17,7 +17,10 @@
 
 from __future__ import annotations
 
-from airflow.api_fastapi.core_api.services.ui.grid import _merge_node_dicts
+import pytest
+
+from airflow.api_fastapi.core_api.services.ui.grid import _merge_node_dicts, agg_state
+from airflow.utils.state import TaskInstanceState
 
 
 def test_merge_node_dicts_with_none_new_list():
@@ -136,3 +139,25 @@ def test_merge_node_dicts_large_merge_keeps_unique_nodes():
         "group_399.old_task",
         "group_399.new_task",
     }
+
+
+@pytest.mark.parametrize(
+    ("child_states", "expected"),
+    [
+        pytest.param(
+            [TaskInstanceState.AWAITING_EVENT], TaskInstanceState.AWAITING_EVENT, id="only-awaiting-event"
+        ),
+        pytest.param(
+            [TaskInstanceState.SCHEDULED, TaskInstanceState.AWAITING_EVENT, TaskInstanceState.QUEUED],
+            TaskInstanceState.AWAITING_EVENT,
+            id="before-queued-and-scheduled",
+        ),
+        pytest.param(
+            [TaskInstanceState.AWAITING_EVENT, TaskInstanceState.AWAITING_INPUT],
+            TaskInstanceState.AWAITING_INPUT,
+            id="after-awaiting-input",
+        ),
+    ],
+)
+def test_agg_state_ranks_awaiting_event_right_after_awaiting_input(child_states, expected):
+    assert agg_state(child_states) is expected

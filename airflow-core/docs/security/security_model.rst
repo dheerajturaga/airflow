@@ -882,7 +882,8 @@ Dags that subscribe to it, as described in :doc:`/authoring-and-scheduling/event
 "Trigger Dag" permission does not affect it: Dag authors explicitly allow events to trigger their Dags by
 subscribing to them, and anyone who has the permission to create events can trigger every Dag that
 subscribes, and can fill the conf of the run from the payload of the event as far as the subscription maps
-it. The permission to create events is not scoped to a Dag, a source of events or a team.
+it. The permission to create events is not scoped to a Dag, a source of events or a team. It also resumes
+tasks that wait for an event, as the next section describes.
 
 The permission to read events is not scoped either. As with the audit log permission, a user who has it can
 read every event with its keys and its payload, whatever Dags or teams that user has access to. That
@@ -896,6 +897,27 @@ Dag authors must not build shell commands, SQL statements or template source fro
 them first.
 API responses mask the values of payload entries whose names look sensitive, but the stored payload is not
 changed, and tasks and listeners receive it as it was sent.
+
+Resuming tasks via Events
+-------------------------
+
+A task can wait for an event and continue when it arrives, as described in :ref:`events-waiting`. The
+permission to create events reaches these tasks as it reaches the Dags that subscribe: anyone who has it can
+resume every task that waits for a matching event, in every team. No permission on the Dag of the task, its
+runs or its task instances is checked. Dag authors explicitly allow this by making a task wait for an event,
+and whoever sends the event decides when the task continues and what content it continues with.
+
+The event that a task is resumed with, including its keys and its payload, is copied onto the task instance
+and stays there until the task instance finishes. ``WaitForEventOperator`` returns that event, so it is also
+stored as the XCom of the task. From then on the task instance and XCom permissions of the Dag govern these
+copies, not the permission to read events: a user who can read the XComs of the Dag can read the event
+without the permission to read events, also after the stored event has been deleted. The XCom endpoints
+return the value as it was stored. The masking that the event endpoints apply to payload entries is not
+applied there.
+
+The copies are still content from systems outside Airflow. What the previous section says about
+non-sanitized input holds for the event that a task receives, and for every XCom that a task builds from it,
+in the same way as for run conf.
 
 
 Responsibilities of Deployment Managers

@@ -187,6 +187,30 @@ type AssetsByAliasResult struct {
 
 type AssignedUsers []HITLUser
 
+// Park a task instance until a matching event arrives, without a trigger.
+type AwaitEventTask struct {
+	// NextKwargs corresponds to the JSON schema field "next_kwargs".
+	NextKwargs *NextKwargs `msgpack:"next_kwargs,omitempty"`
+
+	// NextMethod corresponds to the JSON schema field "next_method".
+	NextMethod string `msgpack:"next_method"`
+
+	// RenderedMapIndex corresponds to the JSON schema field "rendered_map_index".
+	RenderedMapIndex interface{} `msgpack:"rendered_map_index,omitempty"`
+
+	// State corresponds to the JSON schema field "state".
+	State string `msgpack:"state,omitempty"`
+
+	// Subscription corresponds to the JSON schema field "subscription".
+	Subscription TIEventWaitSubscription `msgpack:"subscription"`
+
+	// Timeout corresponds to the JSON schema field "timeout".
+	Timeout interface{} `msgpack:"timeout,omitempty"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type,omitempty"`
+}
+
 // Park a task instance awaiting human input (Human-in-the-loop), without a
 // trigger.
 type AwaitInputTask struct {
@@ -1441,6 +1465,8 @@ type MaskSecret struct {
 	Value JsonValue `msgpack:"value"`
 }
 
+type Match map[string]string
+
 type NextKwargs map[string]interface{}
 
 type OKResponse struct {
@@ -1775,6 +1801,19 @@ type TICount struct {
 	Type string `msgpack:"type,omitempty"`
 }
 
+// The event a parked task instance waits for, with every “FromRun“ value
+// resolved by the worker.
+type TIEventWaitSubscription struct {
+	// Match corresponds to the JSON schema field "match".
+	Match *Match `msgpack:"match,omitempty"`
+
+	// Source corresponds to the JSON schema field "source".
+	Source string `msgpack:"source"`
+
+	// Type corresponds to the JSON schema field "type".
+	Type string `msgpack:"type"`
+}
+
 // Response schema for TaskInstance run context.
 type TIRunContext struct {
 	// ArgBindings corresponds to the JSON schema field "arg_bindings".
@@ -1921,6 +1960,7 @@ type TaskInstance struct {
 
 type TaskInstanceState string
 
+const TaskInstanceStateAwaitingEvent TaskInstanceState = "awaiting_event"
 const TaskInstanceStateAwaitingInput TaskInstanceState = "awaiting_input"
 const TaskInstanceStateDeferred TaskInstanceState = "deferred"
 const TaskInstanceStateFailed TaskInstanceState = "failed"
@@ -1976,6 +2016,16 @@ type TaskStateState string
 
 const TaskStateStateFailed TaskStateState = "failed"
 
+type Warnings []interface{}
+
+type VersionData map[string]interface{}
+
+type TriggerKwargs map[string]interface{}
+
+const TaskStateStateRemoved TaskStateState = "removed"
+
+type TriggeringEvents []EventDagRunReference
+
 // Variable schema for responses with fields that are needed for Runtime.
 type VariableResponse struct {
 	// Key corresponds to the JSON schema field "key".
@@ -1984,16 +2034,6 @@ type VariableResponse struct {
 	// Value corresponds to the JSON schema field "value".
 	Value string `msgpack:"value"`
 }
-
-type TriggeringEvents []EventDagRunReference
-
-type Warnings []interface{}
-
-const TaskStateStateRemoved TaskStateState = "removed"
-
-type VersionData map[string]interface{}
-
-type TriggerKwargs map[string]interface{}
 
 const TaskStateStateSkipped TaskStateState = "skipped"
 

@@ -35,6 +35,7 @@ def get_provider_info():
                     "/docs/apache-airflow-providers-standard/operators/bash.rst",
                     "/docs/apache-airflow-providers-standard/operators/python.rst",
                     "/docs/apache-airflow-providers-standard/operators/hitl.rst",
+                    "/docs/apache-airflow-providers-standard/operators/event.rst",
                     "/docs/apache-airflow-providers-standard/operators/datetime.rst",
                     "/docs/apache-airflow-providers-standard/operators/trigger_dag_run.rst",
                     "/docs/apache-airflow-providers-standard/operators/latest_only.rst",
@@ -61,6 +62,7 @@ def get_provider_info():
                     "airflow.providers.standard.operators.smooth",
                     "airflow.providers.standard.operators.branch",
                     "airflow.providers.standard.operators.hitl",
+                    "airflow.providers.standard.operators.event",
                 ],
             }
         ],
@@ -173,5 +175,9 @@ def get_provider_info():
                 "name": "short_circuit",
             },
             {"class-name": "airflow.providers.standard.decorators.stub.stub", "name": "stub"},
+            {
+                "class-name": "airflow.providers.standard.decorators.wait_for_event.wait_for_event_task",
+                "name": "wait_for_event",
+            },
         ],
     }

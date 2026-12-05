@@ -230,16 +230,25 @@ Events
 |experimental|
 
 An event records something that happened outside Airflow. An ``EventSubscription`` names the events a Dag
-reacts to: pass one, or a list of them, as the ``schedule`` of a Dag to start a run for every matching event.
+reacts to: pass one, or a list of them, as the ``schedule`` of a Dag to start a run for every matching event,
+or let a task wait for the next matching event with :meth:`~airflow.sdk.BaseOperator.wait_for_event`.
 See :doc:`apache-airflow:authoring-and-scheduling/events` for how events are sent, matched and retained.
 
 .. autoapiclass:: airflow.sdk.EventSubscription
 
-Scheduling a Dag is the only use of a subscription in this release, and a subscription used as a schedule
-rejects ``FromRun``. The class is part of the interface for subscriptions that are evaluated against an
-existing run, which no released feature uses yet.
+A ``FromRun`` value in the ``match`` of a subscription is read from the conf of the Dag run of the task that
+waits for the event. A subscription used as a schedule rejects it, because no run exists yet when the
+subscription is matched.
 
 .. autoapiclass:: airflow.sdk.FromRun
+
+An operator makes its task wait for an event by calling this method from ``execute``:
+
+.. autoapimethod:: airflow.sdk.BaseOperator.wait_for_event
+
+The method that resumes the task raises this error when the wait timed out:
+
+.. autoapiexception:: airflow.sdk.exceptions.EventTimeoutError
 
 Timetables
 ----------

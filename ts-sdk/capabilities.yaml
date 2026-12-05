@@ -58,6 +58,9 @@ states:
     since: "3.4.0"
     sdk_version: "1.0.0"
     note: "approval() / hitl() in a Dag definition"
+  awaiting_event:
+    supported: false
+    note: "runtime does not emit AwaitEventTask yet"
   removed:
     supported: true
     since: "3.4.0"

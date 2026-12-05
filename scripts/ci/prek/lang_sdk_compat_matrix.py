@@ -74,6 +74,7 @@ STATE_DIMENSIONS: list[tuple[str, Tier]] = [
     ("deferred", "MAY"),
     ("up_for_reschedule", "MAY"),
     ("awaiting_input", "MAY"),
+    ("awaiting_event", "MAY"),
     ("removed", "MAY"),
 ]
 

@@ -75,6 +75,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TIEventWaitSubscription,
     TIRunContext,
     VariableResponse,
 )
@@ -86,6 +87,7 @@ from airflow.sdk.execution_time.comms import (
     AssetResult,
     AssetsByAliasResult,
     AssetStateStoreResult,
+    AwaitEventTask,
     AwaitInputTask,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
@@ -206,6 +208,10 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 TI_ID = uuid7()
+AWAIT_EVENT_TASK = AwaitEventTask(
+    next_method="execute_complete",
+    subscription=TIEventWaitSubscription(source="github", type="check_suite.completed", match={"pr": "42"}),
+)
 
 
 def lineno():
@@ -1290,8 +1296,9 @@ class TestWatchedSubprocess:
                 reschedule_date=timezone.parse("2024-10-31T12:01:00Z"),
             ),
             AwaitInputTask(next_method="execute_complete"),
+            AWAIT_EVENT_TASK,
         ],
-        ids=["success", "failure", "skipped", "retry", "defer", "reschedule", "await_input"],
+        ids=["success", "failure", "skipped", "retry", "defer", "reschedule", "await_input", "await_event"],
     )
     @pytest.mark.parametrize(
         "detail",
@@ -2562,6 +2569,14 @@ REQUEST_TEST_CASES = [
         client_mock=ClientMock(
             method_path="task_instances.await_input",
             args=(TI_ID, AwaitInputTask(next_method="execute_complete")),
+        ),
+    ),
+    RequestTestCase(
+        message=AWAIT_EVENT_TASK,
+        test_id="patch_task_instance_to_awaiting_event",
+        client_mock=ClientMock(
+            method_path="task_instances.await_event",
+            args=(TI_ID, AWAIT_EVENT_TASK),
         ),
     ),
     RequestTestCase(
@@ -4174,6 +4189,7 @@ class TestHandleRequest:
                 "reschedule",
             ),
             (AwaitInputTask(next_method="execute_complete"), "await_input"),
+            (AWAIT_EVENT_TASK, "await_event"),
         ],
     )
     def test_server_termination_ignores_late_outcome(
@@ -4787,6 +4803,12 @@ class TestHandleRequest:
                 TaskInstanceState.AWAITING_INPUT,
                 id="await_input",
             ),
+            pytest.param(
+                AWAIT_EVENT_TASK,
+                "await_event",
+                TaskInstanceState.AWAITING_EVENT,
+                id="await_event",
+            ),
         ],
     )
     def test_worker_outcome_retained_when_direct_api_fails(
@@ -4850,6 +4872,12 @@ class TestHandleRequest:
                 "await_input",
                 TaskInstanceState.AWAITING_INPUT,
                 id="await_input",
+            ),
+            pytest.param(
+                AWAIT_EVENT_TASK,
+                "await_event",
+                TaskInstanceState.AWAITING_EVENT,
+                id="await_event",
             ),
         ],
     )

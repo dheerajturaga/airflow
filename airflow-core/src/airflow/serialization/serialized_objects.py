@@ -30,7 +30,7 @@ import logging
 import math
 import sys
 import weakref
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from functools import cache, cached_property, lru_cache
 from inspect import Parameter, signature
 from textwrap import dedent
@@ -312,6 +312,29 @@ def _build_json_path(error: ValidationError) -> str:
     jsonschema version, this is the same under every version.
     """
     return "$" + "".join(f"[{part}]" if isinstance(part, int) else f".{part}" for part in error.absolute_path)
+
+
+def _find_event_wait_subscriptions(
+    encoded_tasks: Iterable[dict[str, Any]],
+) -> Iterator[tuple[str, SerializedEventSubscription]]:
+    """
+    Yield ``(task_id, subscription)`` for every event the serialized tasks declare they wait for.
+
+    A task lists them under ``_event_wait_subscriptions``. The operator of a mapped task is not built
+    when the Dag is parsed, so its declarations are the event subscriptions among its ``partial_kwargs``.
+    """
+    for encoded_task in encoded_tasks:
+        task = encoded_task[Encoding.VAR]
+        if task.get("_is_mapped"):
+            encoded_subscriptions = [
+                value
+                for value in task.get("partial_kwargs", {}).values()
+                if isinstance(value, dict) and value.get(Encoding.TYPE) == DAT.EVENT_SUBSCRIPTION
+            ]
+        else:
+            encoded_subscriptions = task.get("_event_wait_subscriptions") or []
+        for encoded_subscription in encoded_subscriptions:
+            yield task["task_id"], decode_event_subscription(encoded_subscription)
 
 
 class _XComRef(NamedTuple):
@@ -1095,6 +1118,15 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         if isinstance(op, DeclaresExternalClearTarget) and (target := op.external_clear_target) is not None:
             serialize_op["_external_clear_target"] = target.serialize()
 
+        # The events the task waits for, known at parse time, so the Dag processor can list them with the
+        # Dag's event subscriptions. A mapped operator has no such key: they are in its partial_kwargs.
+        # Read with getattr: an isinstance check against a runtime-checkable Protocol costs about 4
+        # microseconds for every operator of every parse.
+        if subscriptions := getattr(op, "event_wait_subscriptions", None):
+            serialize_op["_event_wait_subscriptions"] = [
+                encode_event_subscription(subscription) for subscription in subscriptions
+            ]
+
         if op.is_stub:
             # Imported here, not at module scope: this pulls pydantic's JSON-schema machinery,
             # which only lang-SDK (non-Python) workloads ever need.
@@ -1223,7 +1255,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
                     raise RuntimeError("_is_sensor=False should never have been serialized!")
                 object.__setattr__(op, "deps", op.deps | {ReadyToRescheduleDep()})
                 continue
-            elif k in ("is_stub", "_arg_bindings", "_external_clear_target"):
+            elif k in ("is_stub", "_arg_bindings", "_external_clear_target", "_event_wait_subscriptions"):
                 # All are restored unconditionally below: is_stub must fail closed rather than go
                 # through generic decoding, and the others are plain JSON, not {__type, __var}.
                 continue
@@ -1290,6 +1322,7 @@ class OperatorSerialization(DAGNode, BaseSerialization):
         setattr(op, "is_stub", encoded_op.get("is_stub") is True)
         setattr(op, "_arg_bindings", encoded_op.get("_arg_bindings"))
         setattr(op, "_external_clear_target", encoded_op.get("_external_clear_target"))
+        setattr(op, "_event_wait_subscriptions", encoded_op.get("_event_wait_subscriptions"))
 
         start_trigger_args = None
         encoded_start_trigger_args = encoded_op.get("start_trigger_args", None)
@@ -2203,10 +2236,12 @@ class DagSerialization(BaseSerialization):
         """
         Check that a serialized Dag, such as one a Lang-SDK runtime produced, can be stored and loaded.
 
-        It must match the JSON schema, have unique task ids and deserialize with a valid timetable and complete
-        deadline alert definitions. Like a Dag built with the SDK, it must not set a ``max_active_runs``
-        its timetable forbids, nor ``catchup`` without a ``start_date``, and its task graph must have no
-        cycle. *serialized_obj* is not changed.
+        It must match the JSON schema, have unique task ids and deserialize with a valid timetable, complete
+        deadline alert definitions and event wait subscriptions of its tasks that the database can store.
+        A wait subscription must not have a ``conf`` mapping, also in the ``partial_kwargs`` of a mapped
+        task, whose operator is not built when the Dag is parsed. Like a Dag built with the SDK, it must not
+        set a ``max_active_runs`` its timetable forbids, nor ``catchup`` without a ``start_date``, and its
+        task graph must have no cycle. *serialized_obj* is not changed.
 
         :return: The deserialized Dag.
         :raises DeserializationError: if it does not.
@@ -2238,6 +2273,7 @@ class DagSerialization(BaseSerialization):
             timetable = deserialized.timetable
             for alert in deadline or ():
                 decode_deadline_alert(alert)
+            wait_subscriptions = list(_find_event_wait_subscriptions(serialized_obj["dag"]["tasks"]))
         except Exception as e:
             cause = e.__cause__ if isinstance(e, DeserializationError) and e.__cause__ else e
             raise DeserializationError(
@@ -2257,6 +2293,20 @@ class DagSerialization(BaseSerialization):
                     subscription.validate()
                 except ValueError as e:
                     raise DeserializationError(dag_id, f"Dag {dag_id!r} has an invalid timetable: {e}") from e
+        for waiting_task_id, subscription in wait_subscriptions:
+            try:
+                subscription.validate()
+            except ValueError as e:
+                raise DeserializationError(
+                    dag_id,
+                    f"Dag {dag_id!r} has an invalid event wait subscription in task {waiting_task_id!r}: {e}",
+                ) from e
+            if subscription.conf:
+                raise DeserializationError(
+                    dag_id,
+                    f"Dag {dag_id!r} has an invalid event wait subscription in task {waiting_task_id!r}: "
+                    "A subscription a task waits on cannot have a conf mapping",
+                )
         if (limit := timetable.active_runs_limit) is not None and deserialized.max_active_runs > limit:
             raise DeserializationError(
                 dag_id,
@@ -2491,6 +2541,11 @@ class LazyDeserializedDAG(pydantic.BaseModel):
         if not timetable.event_triggered:
             return []
         return list(timetable.event_subscriptions)
+
+    @property
+    def event_wait_subscriptions(self) -> list[tuple[str, SerializedEventSubscription]]:
+        """The events the tasks declare they wait for, each with the ``task_id`` that declares it."""
+        return list(_find_event_wait_subscriptions(self.data["dag"]["tasks"]))
 
     @property
     def has_task_concurrency_limits(self) -> bool:

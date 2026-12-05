@@ -211,6 +211,7 @@ Generated from capabilities.yaml by the update-java-sdk-readme-matrix prek hook:
 | state: `deferred` | MAY | ✓ | 3.4.0 | 1.0.0 | a TriggerDagRun task that waits with deferrable |
 | state: `up_for_reschedule` | MAY | ✗ | – | – | runtime does not emit RescheduleTask yet |
 | state: `awaiting_input` | MAY | ✗ | – | – | runtime does not emit AwaitInputTask yet |
+| state: `awaiting_event` | MAY | ✗ | – | – | runtime does not emit AwaitEventTask yet |
 | state: `removed` | MAY | ✓ | 3.4.0 | 1.0.0 |  |
 
 <!-- END AUTO-GENERATED LANG-SDK COMPAT MATRIX -->

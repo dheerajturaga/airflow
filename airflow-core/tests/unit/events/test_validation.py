@@ -21,11 +21,13 @@ import datetime
 import json
 import math
 import re
+from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from airflow._shared.serialization import FORBIDDEN_XCOM_KEYS
+from airflow.api_fastapi.execution_api.datamodels.taskinstance import TIEventWaitSubscription
 from airflow.events.validation import (
     EVENT_IDENTIFIER_PATTERN,
     MAX_EVENT_KEYS_SIZE,
@@ -107,6 +109,46 @@ def test_sdk_subscription_accepts_every_identifier_an_event_can_carry(field, val
 def test_sdk_subscription_rejects_every_identifier_an_event_cannot_carry(field, value):
     with pytest.raises(ValueError, match=f"^EventSubscription {field} "):
         EventSubscription(**{"source": "github", "type": "pull_request.labeled", field: value})
+
+
+def _is_refused(check: Callable[[], Any]) -> bool:
+    try:
+        check()
+    except ValueError:
+        return True
+    return False
+
+
+@pytest.mark.parametrize(
+    ("match", "refused"),
+    [
+        pytest.param({}, False, id="empty"),
+        pytest.param({"repo": "apache/airflow", "pr_number": "42"}, False, id="strings"),
+        pytest.param({"repo": "\N{HIRAGANA LETTER A}", "\N{ROCKET}": ""}, False, id="unicode"),
+        # {"k":"<value>"} is 8 bytes around the value.
+        pytest.param({"k": "v" * (MAX_EVENT_KEYS_SIZE - 8)}, False, id="at_the_size_of_event_keys"),
+        pytest.param({"k": "v" * (MAX_EVENT_KEYS_SIZE - 7)}, True, id="one_byte_over"),
+        pytest.param({"k": "\N{ROCKET}" * (MAX_EVENT_KEYS_SIZE // 4)}, True, id="over_in_utf8"),
+        pytest.param({"k" * MAX_EVENT_KEYS_SIZE: "v"}, True, id="name_over"),
+        pytest.param({"k": "a\x00b"}, True, id="nul_in_a_value"),
+        pytest.param({"a\x00b": "v"}, True, id="nul_in_a_name"),
+        pytest.param({"k": "\ud800"}, True, id="lone_surrogate_in_a_value"),
+        pytest.param({"\udfff": "v"}, True, id="lone_surrogate_in_a_name"),
+        pytest.param({"": "v"}, True, id="empty_name"),
+        *(
+            pytest.param({"repo": "apache/airflow", name: "v"}, True, id=f"reserved_name{name}")
+            for name in sorted(FORBIDDEN_XCOM_KEYS)
+        ),
+    ],
+)
+def test_sdk_refuses_a_resolved_match_exactly_when_the_execution_api_does(match, refused):
+    def resolve_in_the_sdk():
+        EventSubscription(source="github", type="pull_request.labeled", match=match).resolve_match(None)
+
+    def validate_in_the_execution_api():
+        TIEventWaitSubscription(source="github", type="pull_request.labeled", match=match)
+
+    assert (_is_refused(resolve_in_the_sdk), _is_refused(validate_in_the_execution_api)) == (refused, refused)
 
 
 def test_encode_event_json_is_compact_and_utf8():

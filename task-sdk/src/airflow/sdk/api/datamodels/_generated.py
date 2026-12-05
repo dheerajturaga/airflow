@@ -385,6 +385,7 @@ class IntermediateTIState(str, Enum):
     UP_FOR_RESCHEDULE = "up_for_reschedule"
     DEFERRED = "deferred"
     AWAITING_INPUT = "awaiting_input"
+    AWAITING_EVENT = "awaiting_event"
 
 
 class Unixname(RootModel[str]):
@@ -623,6 +624,21 @@ class TIEnterRunningPayload(BaseModel):
     start_date: Annotated[AwareDatetime, Field(title="Start Date")]
 
 
+class TIEventWaitSubscription(BaseModel):
+    """
+    The event a parked task instance waits for, with every ``FromRun`` value resolved by the worker.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    source: Annotated[
+        str, Field(max_length=250, min_length=1, pattern="^[\\x21-\\x7E]{1,250}$", title="Source")
+    ]
+    type: Annotated[str, Field(max_length=250, min_length=1, pattern="^[\\x21-\\x7E]{1,250}$", title="Type")]
+    match: Annotated[dict[str, str] | None, Field(title="Match")] = {}
+
+
 class TIHeartbeatInfo(BaseModel):
     """
     Schema for TaskInstance heartbeat endpoint.
@@ -749,6 +765,7 @@ class TaskInstanceState(str, Enum):
     SKIPPED = "skipped"
     DEFERRED = "deferred"
     AWAITING_INPUT = "awaiting_input"
+    AWAITING_EVENT = "awaiting_event"
 
 
 class TaskStateStorePutBody(BaseModel):
@@ -1132,6 +1149,22 @@ class LiteralArgBinding(BaseModel):
     kind: Annotated[Literal["literal"], Field(title="Kind")]
     value: JsonValue | None = None
     from_default: Annotated[bool | None, Field(title="From Default")] = False
+
+
+class TIAwaitingEventStatePayload(BaseModel):
+    """
+    Schema for parking a TaskInstance in an awaiting_event state until a matching event arrives.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    state: Annotated[Literal["awaiting_event"], Field(title="State")] = "awaiting_event"
+    timeout: Annotated[timedelta | None, Field(title="Timeout")] = None
+    next_method: Annotated[str, Field(title="Next Method")]
+    next_kwargs: Annotated[dict[str, JsonValue | None] | None, Field(title="Next Kwargs")] = None
+    rendered_map_index: Annotated[str | None, Field(title="Rendered Map Index")] = None
+    subscription: TIEventWaitSubscription
 
 
 class TITerminalStatePayload(BaseModel):

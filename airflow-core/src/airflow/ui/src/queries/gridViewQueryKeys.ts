@@ -23,6 +23,7 @@ import {
   useDagServiceGetDagsUiKey,
   UseDagServiceGetLatestRunInfoKeyFn,
   useDagServiceGetRecentTaskInstanceStateCountsUiKey,
+  useEventServiceGetEventWaitsKey,
   UseGridServiceGetDagStructureKeyFn,
   UseGridServiceGetGridRunsKeyFn,
   UseGridServiceGetLoopHistoryKeyFn,
@@ -55,6 +56,7 @@ export const dagListQueryKeys = [
 
 /** Prefix keys for per-attempt TI caches that become stale after any mutation. */
 export const tiPerAttemptQueryKeys = [
+  [useEventServiceGetEventWaitsKey],
   [useTaskInstanceServiceGetLogKey],
   [useTaskInstanceServiceGetExtraLinksKey],
   [useTaskInstanceServiceGetTaskInstanceTryDetailsKey],

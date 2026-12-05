@@ -27,7 +27,7 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { EventResponse } from "openapi/requests/types.gen";
 
 import { TimezoneContext } from "src/context/timezone";
-import { events, toEventSummary, triggeredRun } from "src/mocks/handlers/events";
+import { events, resolvedWait, toEventSummary, triggeredRun } from "src/mocks/handlers/events";
 import { server } from "src/mocks/server";
 import { routerConfig } from "src/router";
 import { preloadAppRoutes } from "src/utils/AppWrapper";
@@ -167,6 +167,93 @@ describe("Event details", () => {
 
     expect(await screen.findByText("events.triggeredRunsNote", undefined, FIRST_RENDER)).toBeInTheDocument();
     expect(screen.queryByTestId("event-triggered-runs")).not.toBeInTheDocument();
+  });
+
+  it("lists the task instances the event resumed, each linked to its Dag, run and task instance", async () => {
+    renderAt("/external_events/1");
+
+    const waits = await screen.findByTestId("event-resolved-waits", undefined, FIRST_RENDER);
+    const run = `/dags/notify_reviewers/runs/${resolvedWait.run_id}`;
+
+    expect(within(waits).getByRole("link", { name: "notify_reviewers" })).toHaveAttribute(
+      "href",
+      "/dags/notify_reviewers",
+    );
+    expect(within(waits).getByRole("link", { name: resolvedWait.run_id })).toHaveAttribute("href", run);
+    expect(within(waits).getByRole("link", { name: "wait_for_label" })).toHaveAttribute(
+      "href",
+      `${run}/tasks/wait_for_label/mapped/2`,
+    );
+    expect(within(waits).getByRole("row", { name: /wait_for_label/u })).toHaveTextContent(
+      /wait_for_label\s*2\s*2026-10-01 12:00:07/u,
+    );
+  });
+
+  it("adds a task instance the event resumes after the page loaded", async () => {
+    const [, event] = events as [EventResponse, EventResponse];
+
+    server.use(
+      http.get("/api/v2/events", () =>
+        HttpResponse.json({
+          events: [{ ...toEventSummary(event), resolved_waits: [{ ...resolvedWait, map_index: -1 }] }],
+          total_entries: 1,
+        }),
+      ),
+    );
+    renderAt("/external_events/2");
+
+    const waits = await screen.findByTestId("event-resolved-waits", undefined, FIRST_RENDER);
+
+    // A task instance that is not mapped has no map index to show or to link to.
+    expect(within(waits).getByRole("link", { name: "wait_for_label" })).toHaveAttribute(
+      "href",
+      `/dags/notify_reviewers/runs/${resolvedWait.run_id}/tasks/wait_for_label`,
+    );
+    expect(within(waits).getByRole("row", { name: /wait_for_label/u })).toHaveTextContent(
+      /wait_for_label\s*2026-10-01 12:00:07/u,
+    );
+  });
+
+  it("links a task instance inside a task loop with its region, and lists each iteration", async () => {
+    const [, event] = events as [EventResponse, EventResponse];
+    const regionId = "11111111-1111-4111-8111-111111111111";
+    // Two iterations of one loop, resumed by the event at the same moment.
+    const iterations = [0, 1].map((iteration) => ({
+      ...resolvedWait,
+      map_index: -1,
+      region_id: regionId,
+      region_index: iteration,
+    }));
+
+    server.use(
+      http.get("/api/v2/events", () =>
+        HttpResponse.json({
+          events: [{ ...toEventSummary(event), resolved_waits: iterations }],
+          total_entries: 1,
+        }),
+      ),
+    );
+    renderAt("/external_events/2");
+
+    const waits = await screen.findByTestId("event-resolved-waits", undefined, FIRST_RENDER);
+    const taskInstance = `/dags/notify_reviewers/runs/${resolvedWait.run_id}/tasks/wait_for_label`;
+
+    expect(
+      within(waits)
+        .getAllByRole("link", { name: "wait_for_label" })
+        .map((link) => link.getAttribute("href")),
+    ).toEqual([
+      `${taskInstance}?region_id=${regionId}&region_index=0`,
+      `${taskInstance}?region_id=${regionId}&region_index=1`,
+    ]);
+  });
+
+  it("says that only task instances of readable Dags are listed, without a table when it has none", async () => {
+    renderAt("/external_events/2");
+
+    expect(await screen.findByText("events.resolvedWaitsNote", undefined, FIRST_RENDER)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "events.resolvedWaits" })).toBeInTheDocument();
+    expect(screen.queryByTestId("event-resolved-waits")).not.toBeInTheDocument();
   });
 
   it("leads back to the Events list from a breadcrumb", async () => {

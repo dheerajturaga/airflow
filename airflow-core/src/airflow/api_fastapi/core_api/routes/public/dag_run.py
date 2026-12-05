@@ -124,7 +124,7 @@ from airflow.api_fastapi.core_api.services.public.dag_run import (
     patch_dag_run_state,
     perform_clear_dag_run,
 )
-from airflow.api_fastapi.core_api.services.public.events import serialize_events
+from airflow.api_fastapi.core_api.services.public.events import load_event_references, serialize_events
 from airflow.api_fastapi.logging.decorators import action_logging
 from airflow.exceptions import DagVersionNotFound, ParamValidationError
 from airflow.models import DagModel, DagRun
@@ -357,10 +357,11 @@ def get_triggering_events(
             select(Event)
             .join(dag_run_event_association_table, dag_run_event_association_table.c.event_id == Event.id)
             .where(dag_run_event_association_table.c.dag_run_id == dag_run_pk)
-            .options(subqueryload(Event.triggered_dagruns))
+            .options(*load_event_references())
             .order_by(Event.id)
         ),
         readable_dag_ids=readable_dags_filter.value,
+        session=session,
     )
     return EventCollectionResponse(events=events, total_entries=len(events))
 

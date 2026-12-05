@@ -6218,6 +6218,14 @@ export const $EventResponse = {
             title: 'Triggered Dagruns',
             description: 'The Dag runs this event started.'
         },
+        resolved_waits: {
+            items: {
+                '$ref': '#/components/schemas/TaskInstanceEventWaitReference'
+            },
+            type: 'array',
+            title: 'Resolved Waits',
+            description: 'The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.'
+        },
         payload: {
             additionalProperties: {
                 '$ref': '#/components/schemas/JsonValue'
@@ -6227,7 +6235,7 @@ export const $EventResponse = {
         }
     },
     type: 'object',
-    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns', 'payload'],
+    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns', 'resolved_waits', 'payload'],
     title: 'EventResponse',
     description: 'Event serializer for responses.'
 } as const;
@@ -6279,10 +6287,11 @@ export const $EventSubscriptionResponse = {
                 }
             ],
             title: 'Task Id',
-            description: 'Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.'
+            description: 'The task that waits for the events the subscription matches, for a subscription of the kind `wait`. `null` for a subscription of the Dag as a whole, which every one of the kind `schedule` is.'
         },
         kind: {
-            '$ref': '#/components/schemas/EventSubscriptionKind'
+            '$ref': '#/components/schemas/EventSubscriptionKind',
+            description: `\`schedule\`: a matching event starts a run of the Dag. \`wait\`: the task \`task_id\` waits for a matching event. \`cancel\` is reserved and does not occur in this release.`
         },
         source: {
             type: 'string',
@@ -6298,7 +6307,7 @@ export const $EventSubscriptionResponse = {
             },
             type: 'object',
             title: 'Match',
-            description: 'Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.'
+            description: 'Correlation key name to the value an event must carry. A subscription of the kind `wait` can also hold a value of the form `{"__type": "from_run", "key": "..."}`, which stands for the value of that key in the conf of the Dag run the task waits in.'
         },
         conf: {
             additionalProperties: {
@@ -6306,7 +6315,7 @@ export const $EventSubscriptionResponse = {
             },
             type: 'object',
             title: 'Conf',
-            description: 'Run conf name to the dotted path in the event payload it is read from.'
+            description: 'Run conf name to the dotted path in the event payload it is read from. Empty for the kind `wait`, which starts no run.'
         },
         created_at: {
             type: 'string',
@@ -6389,12 +6398,145 @@ export const $EventSummaryResponse = {
             type: 'array',
             title: 'Triggered Dagruns',
             description: 'The Dag runs this event started.'
+        },
+        resolved_waits: {
+            items: {
+                '$ref': '#/components/schemas/TaskInstanceEventWaitReference'
+            },
+            type: 'array',
+            title: 'Resolved Waits',
+            description: 'The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.'
         }
     },
     type: 'object',
-    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns'],
+    required: ['id', 'source', 'type', 'dedup_key', 'keys', 'occurred_at', 'received_at', 'triggered_dagruns', 'resolved_waits'],
     title: 'EventSummaryResponse',
     description: 'Event serializer for the responses that list the stored events: an event without its payload.'
+} as const;
+
+export const $EventWaitCollectionResponse = {
+    properties: {
+        event_waits: {
+            items: {
+                '$ref': '#/components/schemas/EventWaitResponse'
+            },
+            type: 'array',
+            title: 'Event Waits'
+        },
+        total_entries: {
+            type: 'integer',
+            title: 'Total Entries'
+        }
+    },
+    type: 'object',
+    required: ['event_waits', 'total_entries'],
+    title: 'EventWaitCollectionResponse',
+    description: 'Event wait collection response.'
+} as const;
+
+export const $EventWaitResponse = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        dag_run_id: {
+            type: 'string',
+            title: 'Dag Run Id'
+        },
+        task_id: {
+            type: 'string',
+            title: 'Task Id'
+        },
+        map_index: {
+            type: 'integer',
+            title: 'Map Index'
+        },
+        region_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Region Id'
+        },
+        region_index: {
+            type: 'integer',
+            title: 'Region Index'
+        },
+        waiting: {
+            type: 'boolean',
+            title: 'Waiting',
+            description: 'Whether the task instance is in the state `awaiting_event` now.'
+        },
+        source: {
+            type: 'string',
+            title: 'Source'
+        },
+        type: {
+            type: 'string',
+            title: 'Type'
+        },
+        match: {
+            additionalProperties: {
+                type: 'string'
+            },
+            type: 'object',
+            title: 'Match',
+            description: 'Correlation key name to the value an event must carry. Values taken from the conf of the Dag run are already resolved.'
+        },
+        match_after: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Match After',
+            description: 'Only an event received after this moment can resolve the wait.'
+        },
+        created_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Created At',
+            description: 'When the task instance started to wait.'
+        },
+        timeout_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Timeout At',
+            description: 'When the wait times out. `null` for a wait without a timeout and for a task instance that is no longer in the state `awaiting_event`.'
+        },
+        resolved_at: {
+            anyOf: [
+                {
+                    type: 'string',
+                    format: 'date-time'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Resolved At',
+            description: 'When an event resumed the task instance. `null` while it waits and after a timeout.'
+        },
+        event_id: {
+            anyOf: [
+                {
+                    type: 'integer'
+                },
+                {
+                    type: 'null'
+                }
+            ],
+            title: 'Event Id',
+            description: 'The event that resumed the task instance. `null` while `resolved_at` is `null`, and again once the event is deleted.'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'dag_run_id', 'task_id', 'map_index', 'waiting', 'source', 'type', 'match', 'match_after', 'created_at', 'timeout_at', 'resolved_at', 'event_id'],
+    title: 'EventWaitResponse',
+    description: 'Event wait serializer for responses: what a task instance waits for, or waited for, in `awaiting_event`.'
 } as const;
 
 export const $ExecutorInfoResponse = {
@@ -9637,6 +9779,46 @@ return types degrade to \`\`unknown\`\` in JSDoc and can produce
 incorrect TypeScript types (see hey-api/openapi-ts#1613, #3270).`
 } as const;
 
+export const $TaskInstanceEventWaitReference = {
+    properties: {
+        dag_id: {
+            type: 'string',
+            title: 'Dag Id'
+        },
+        run_id: {
+            type: 'string',
+            title: 'Run Id'
+        },
+        task_id: {
+            type: 'string',
+            title: 'Task Id'
+        },
+        map_index: {
+            type: 'integer',
+            title: 'Map Index'
+        },
+        region_id: {
+            type: 'string',
+            format: 'uuid',
+            title: 'Region Id'
+        },
+        region_index: {
+            type: 'integer',
+            title: 'Region Index'
+        },
+        resolved_at: {
+            type: 'string',
+            format: 'date-time',
+            title: 'Resolved At',
+            description: 'When the event resumed the task instance.'
+        }
+    },
+    type: 'object',
+    required: ['dag_id', 'run_id', 'task_id', 'map_index', 'resolved_at'],
+    title: 'TaskInstanceEventWaitReference',
+    description: 'Task instance serializer for event responses: a task instance whose wait an event resolved.'
+} as const;
+
 export const $TaskInstanceHistoryCollectionResponse = {
     properties: {
         task_instances: {
@@ -10287,7 +10469,7 @@ export const $TaskInstanceResponse = {
 
 export const $TaskInstanceState = {
     type: 'string',
-    enum: ['removed', 'scheduled', 'queued', 'running', 'success', 'restarting', 'failed', 'up_for_retry', 'up_for_reschedule', 'upstream_failed', 'skipped', 'deferred', 'awaiting_input'],
+    enum: ['removed', 'scheduled', 'queued', 'running', 'success', 'restarting', 'failed', 'up_for_retry', 'up_for_reschedule', 'upstream_failed', 'skipped', 'deferred', 'awaiting_input', 'awaiting_event'],
     title: 'TaskInstanceState',
     description: `All possible states that a Task Instance can be in.
 
@@ -15768,10 +15950,14 @@ export const $TaskInstanceStateCount = {
         awaiting_input: {
             type: 'integer',
             title: 'Awaiting Input'
+        },
+        awaiting_event: {
+            type: 'integer',
+            title: 'Awaiting Event'
         }
     },
     type: 'object',
-    required: ['no_status', 'removed', 'scheduled', 'queued', 'running', 'success', 'restarting', 'failed', 'up_for_retry', 'up_for_reschedule', 'upstream_failed', 'skipped', 'deferred', 'awaiting_input'],
+    required: ['no_status', 'removed', 'scheduled', 'queued', 'running', 'success', 'restarting', 'failed', 'up_for_retry', 'up_for_reschedule', 'upstream_failed', 'skipped', 'deferred', 'awaiting_input', 'awaiting_event'],
     title: 'TaskInstanceStateCount',
     description: 'TaskInstance serializer for responses.'
 } as const;

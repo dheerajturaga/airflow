@@ -1418,7 +1418,12 @@ class DagRun(Base, LoggingMixin):
                         getattr(t.task, "max_active_tis_per_dagrun", None) is None for t in self.tis if t.task
                     )
                     and all(
-                        t.state not in (TaskInstanceState.DEFERRED, TaskInstanceState.AWAITING_INPUT)
+                        t.state
+                        not in (
+                            TaskInstanceState.DEFERRED,
+                            TaskInstanceState.AWAITING_INPUT,
+                            TaskInstanceState.AWAITING_EVENT,
+                        )
                         for t in self.tis
                     )
                 )

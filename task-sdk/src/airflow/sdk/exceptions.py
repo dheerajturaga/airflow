@@ -28,8 +28,10 @@ from airflow.sdk._shared.configuration.exceptions import AirflowConfigException 
 
 if TYPE_CHECKING:
     from collections.abc import Collection
+    from datetime import timedelta
 
     from airflow.sdk.definitions.asset import AssetNameRef, AssetUniqueKey, AssetUriRef
+    from airflow.sdk.definitions.event import EventSubscription
     from airflow.sdk.execution_time.comms import ErrorResponse
 
 
@@ -277,6 +279,57 @@ class TaskAwaitingInput(BaseException):
 
     def __repr__(self) -> str:
         return f"<TaskAwaitingInput method={self.method_name}>"
+
+
+class TaskAwaitingEvent(BaseException):
+    """
+    Signal an operator parking the task in awaiting_event state until a matching event arrives.
+
+    Raised to signal that the operator wishes to pause until Airflow receives an event that matches
+    ``subscription``, WITHOUT creating a trigger or involving the triggerer. The scheduler flips the
+    task instance back to SCHEDULED when a matching event is stored, or when ``timeout`` passes,
+    after which the worker calls ``method_name(context, event=..., **kwargs)``.
+
+    Subclasses ``BaseException`` (like ``TaskDeferred``) so that a user ``except Exception`` in
+    ``execute()`` cannot accidentally swallow the park signal.
+    """
+
+    def __init__(
+        self,
+        *,
+        subscription: EventSubscription,
+        method_name: str,
+        kwargs: dict[str, Any] | None = None,
+        timeout: timedelta | int | float | None = None,
+    ):
+        super().__init__()
+        self.subscription = subscription
+        self.method_name = method_name
+        self.kwargs = kwargs
+        self.timeout = timeout
+
+    def serialize(self):
+        cls = self.__class__
+        return (
+            f"{cls.__module__}.{cls.__name__}",
+            (),
+            {
+                "subscription": self.subscription,
+                "method_name": self.method_name,
+                "kwargs": self.kwargs,
+                "timeout": self.timeout,
+            },
+        )
+
+    def __repr__(self) -> str:
+        return (
+            f"<TaskAwaitingEvent source={self.subscription.source} type={self.subscription.type} "
+            f"method={self.method_name}>"
+        )
+
+
+class EventTimeoutError(Exception):
+    """Raise when a task's wait for an event timed out before a matching event was received."""
 
 
 class TaskDeferralError(AirflowException):

@@ -61,7 +61,9 @@ Airflow automatically handles and implements the deferral processes for you.
 
     :doc:`Human-in-the-loop <../tutorial/hitl>` operators do **not** use deferral or the triggerer.
     They wait in the scheduler-managed ``awaiting_input`` task state, so a deployment that waits only
-    on human input rather than deferrable operators does not need a running triggerer.
+    on human input rather than deferrable operators does not need a running triggerer. The same holds
+    for tasks that :ref:`wait for an event <events-waiting>`: they wait in the scheduler-managed
+    ``awaiting_event`` task state.
 
 If you're upgrading existing Dags to use deferrable operators, Airflow contains API-compatible sensor variants. Add these variants into your Dag to use deferrable operators with no other changes required.
 

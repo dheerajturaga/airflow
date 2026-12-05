@@ -112,6 +112,7 @@ from airflowctl.api.datamodels.generated import (
     TaskDependencyResponse,
     TaskInletAssetReference,
     TaskInstanceCollectionResponse,
+    TaskInstanceEventWaitReference,
     TaskInstanceResponse,
     TaskInstancesLogResponse,
     TaskInstanceState,
@@ -2189,6 +2190,15 @@ class TestEventsOperations:
                 end_date=None,
                 run_after=datetime.datetime(2025, 1, 1, 0, 0, 1),
                 logical_date=None,
+            )
+        ],
+        resolved_waits=[
+            TaskInstanceEventWaitReference(
+                dag_id="dag_id",
+                run_id="manual__2025-01-01T00:00:00+00:00",
+                task_id="wait_for_checks",
+                map_index=-1,
+                resolved_at=datetime.datetime(2025, 1, 1, 0, 0, 2),
             )
         ],
     )

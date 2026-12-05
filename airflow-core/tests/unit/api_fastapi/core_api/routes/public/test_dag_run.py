@@ -2433,8 +2433,9 @@ class TestGetDagRunTriggeringEvents:
             "logical_date": None,
         }
 
-        # 5 rather than 4: resolving the caller's readable Dags, to narrow the triggered runs to them.
-        with assert_queries_count(5):
+        # 6 rather than 4: resolving the caller's readable Dags, to narrow the triggered runs and the
+        # resumed task instances to them, and the task instances the events resumed.
+        with assert_queries_count(6):
             response = test_client.get("/dags/TEST_DAG_ID/dagRuns/TEST_DAG_RUN_ID/triggeringEvents")
 
         assert response.status_code == 200
@@ -2450,6 +2451,7 @@ class TestGetDagRunTriggeringEvents:
                     "occurred_at": from_datetime_to_zulu_without_ms(START_DATE1),
                     "received_at": from_datetime_to_zulu_without_ms(event.received_at),
                     "triggered_dagruns": [run_reference],
+                    "resolved_waits": [],
                 }
                 for event in events
             ],

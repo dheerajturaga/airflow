@@ -33,8 +33,9 @@ class SerializedFromRun:
     """
     Serialized representation of :class:`airflow.sdk.FromRun`.
 
-    Marks an :class:`SerializedEventSubscription` ``match`` value that the scheduler reads from
-    the run's conf at match time instead of comparing it literally.
+    Marks an :class:`SerializedEventSubscription` ``match`` value that stands for an entry of a
+    run's conf, to be resolved against a run instead of being compared literally. For a task that
+    waits for an event, the worker resolves it before the task parks.
 
     :meta private:
     """
@@ -124,7 +125,8 @@ class SerializedEventSubscription:
         Return ``match`` in the JSON form stored in ``event_subscription.match``.
 
         Plain values are kept as strings; a :class:`SerializedFromRun` becomes the tagged
-        ``{"__type": "from_run", "key": ...}`` dict, which the scheduler resolves at match time.
+        ``{"__type": "from_run", "key": ...}`` dict, which describes the Dag file and is not
+        matched against events as it is: ``airflow.events.matching.match_keys`` never matches it.
         """
         return {
             key: value.as_row_match() if isinstance(value, SerializedFromRun) else value

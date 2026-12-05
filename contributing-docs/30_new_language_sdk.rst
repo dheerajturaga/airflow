@@ -404,13 +404,16 @@ runtime, so they are out of scope here.
    * - ``awaiting_input``
      - MAY
      - ``AwaitInputTask``, for human-in-the-loop tasks.
+   * - ``awaiting_event``
+     - MAY
+     - ``AwaitEventTask``, for tasks that wait for an external event.
    * - ``removed``
      - MAY
      - ``TaskState`` with ``"state": "removed"``.
 
 An SDK that only implements the MUST tier can already run ordinary tasks to
 success or failure with retries; the SHOULD and MAY tiers unlock branching,
-deferral, reschedule sensors, and human-in-the-loop.
+deferral, reschedule sensors, human-in-the-loop, and waiting for external events.
 
 Runtime capabilities
 ~~~~~~~~~~~~~~~~~~~~~~

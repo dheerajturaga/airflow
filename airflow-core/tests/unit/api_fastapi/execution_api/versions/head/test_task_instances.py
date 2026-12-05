@@ -60,6 +60,7 @@ from airflow.api_fastapi.execution_api.routes import task_instances as task_inst
 from airflow.api_fastapi.execution_api.routes.task_instances import _emit_task_span, ti_update_state
 from airflow.api_fastapi.execution_api.security import require_auth
 from airflow.crypto import get_fernet
+from airflow.events.validation import MAX_EVENT_KEYS_SIZE
 from airflow.exceptions import AirflowSkipException, TaskNotFound
 from airflow.jobs.scheduler_job_runner import SchedulerJobRunner
 from airflow.models import DagRun, RenderedTaskInstanceFields, TaskReschedule, Trigger
@@ -68,7 +69,7 @@ from airflow.models.dag import DagModel
 from airflow.models.dag_version import DagVersion
 from airflow.models.dagbag import DBDagBag
 from airflow.models.dynamic_region import LOOP_DECISION_REASON_KEY, DynamicRegion
-from airflow.models.event import Event as EventModel
+from airflow.models.event import Event as EventModel, EventWait
 from airflow.models.log import Log
 from airflow.models.task_coordinates import LOOP_GATE_OPERATOR, TaskCoordinateResolver
 from airflow.models.task_state_store import TaskStateStoreModel
@@ -78,6 +79,7 @@ from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from airflow.sdk import Asset, TaskGroup, TriggerRule, task, task_group
 from airflow.sdk.definitions._internal.loop import create_loop
+from airflow.sdk.serde import deserialize
 from airflow.state.metastore import MetastoreBackend
 from airflow.utils.state import DagRunState, State, TaskInstanceState, TerminalTIState
 from airflow.utils.types import DagRunType
@@ -5150,6 +5152,386 @@ class TestTIUpdateState:
         assert response.status_code == 422
         session.expire_all()
         assert session.get(TaskInstance, ti.id).state == State.RUNNING
+
+
+WAIT_SOURCE = "github"
+WAIT_TYPE = "check_suite.completed"
+WAIT_MATCH = {"repo": "apache/airflow", "pr_number": "42"}
+WAIT_RUN_AFTER = timezone.datetime(2026, 3, 1, 12)
+WAIT_PARKED_AT = timezone.datetime(2026, 3, 1, 13)
+
+
+def _build_park_payload(**overrides) -> dict:
+    return {
+        "state": "awaiting_event",
+        "next_method": "execute_complete",
+        "next_kwargs": {"attempt": 1},
+        "subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": WAIT_MATCH},
+        **overrides,
+    }
+
+
+def _store_event(
+    session, *, dedup_key: str, minutes_after_run_after: int, keys: dict[str, str] | None = None
+) -> EventModel:
+    received_at = WAIT_RUN_AFTER + timedelta(minutes=minutes_after_run_after)
+    event = EventModel(
+        source=WAIT_SOURCE,
+        type=WAIT_TYPE,
+        dedup_key=dedup_key,
+        keys={**WAIT_MATCH, "conclusion": "success"} if keys is None else keys,
+        payload={"check_suite": {"id": dedup_key}},
+        occurred_at=received_at - timedelta(seconds=5),
+        received_at=received_at,
+    )
+    session.add(event)
+    session.flush()
+    return event
+
+
+def _build_resume_event(event: EventModel) -> dict:
+    return {
+        "id": event.id,
+        "source": event.source,
+        "type": event.type,
+        "keys": event.keys,
+        "payload": event.payload,
+        "occurred_at": event.occurred_at,
+        "received_at": event.received_at,
+    }
+
+
+class TestTIUpdateStateToAwaitingEvent:
+    def setup_method(self):
+        clear_db_events()
+        clear_db_logs()
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_events()
+        clear_db_logs()
+        clear_db_runs()
+
+    @pytest.fixture
+    def running_ti(self, create_task_instance, session):
+        ti = create_task_instance(
+            task_id="wait_for_checks",
+            state=State.RUNNING,
+            run_after=WAIT_RUN_AFTER,
+            start_date=DEFAULT_START_DATE,
+            session=session,
+        )
+        session.commit()
+        return ti
+
+    @pytest.mark.parametrize(
+        ("timeout", "expected_trigger_timeout"),
+        [
+            pytest.param({}, None, id="no-timeout"),
+            pytest.param({"timeout": "PT2H"}, WAIT_PARKED_AT + timedelta(hours=2), id="timeout"),
+        ],
+    )
+    def test_park_stores_the_wait(
+        self, client, session, running_ti, time_machine, timeout, expected_trigger_timeout
+    ):
+        # Leftovers of an earlier deferral of the same attempt, which the park must not keep.
+        trigger = Trigger(classpath="airflow.triggers.testing.SuccessTrigger", kwargs={})
+        session.add(trigger)
+        session.flush()
+        running_ti.trigger_id = trigger.id
+        running_ti.trigger_timeout = WAIT_RUN_AFTER
+        session.commit()
+        time_machine.move_to(WAIT_PARKED_AT, tick=False)
+
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state", json=_build_park_payload(**timeout)
+        )
+
+        assert response.status_code == 204
+        assert response.text == ""
+        session.expire_all()
+        ti = session.get(TaskInstance, running_ti.id)
+        assert (ti.state, ti.trigger_id, ti.trigger_timeout) == (
+            TaskInstanceState.AWAITING_EVENT,
+            None,
+            expected_trigger_timeout,
+        )
+        assert (ti.next_method, ti.next_kwargs) == ("execute_complete", {"attempt": 1})
+        wait = session.scalars(select(EventWait)).one()
+        assert (wait.ti_id, wait.source, wait.type, wait.match) == (ti.id, WAIT_SOURCE, WAIT_TYPE, WAIT_MATCH)
+        assert (wait.match_after, wait.created_at) == (WAIT_RUN_AFTER, WAIT_PARKED_AT)
+        assert (wait.event_id, wait.resolved_at) == (None, None)
+        assert session.scalars(select(Log.event).where(Log.task_instance_id == ti.id)).all() == [
+            "awaiting_event"
+        ]
+
+    @pytest.mark.parametrize(
+        ("stored_events", "expected_dedup_key"),
+        [
+            pytest.param([("only", 1, None)], "only", id="one-matching-event"),
+            pytest.param([("second", 2, None), ("first", 1, None)], "first", id="earliest-of-two"),
+            pytest.param(
+                [("other-pr", 1, {**WAIT_MATCH, "pr_number": "7"}), ("this-pr", 2, None)],
+                "this-pr",
+                id="keys-must-match",
+            ),
+        ],
+    )
+    def test_park_resumes_at_once_when_a_matching_event_is_stored(
+        self, client, session, running_ti, time_machine, stored_events, expected_dedup_key
+    ):
+        for dedup_key, minutes, keys in stored_events:
+            _store_event(session, dedup_key=dedup_key, minutes_after_run_after=minutes, keys=keys)
+        session.commit()
+        time_machine.move_to(WAIT_PARKED_AT, tick=False)
+
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json=_build_park_payload(timeout="PT2H"),
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        event = session.scalars(select(EventModel).where(EventModel.dedup_key == expected_dedup_key)).one()
+        ti = session.get(TaskInstance, running_ti.id)
+        assert (ti.state, ti.next_method) == (TaskInstanceState.SCHEDULED, "execute_complete")
+        assert deserialize(ti.next_kwargs) == {"attempt": 1, "event": _build_resume_event(event)}
+        wait = session.scalars(select(EventWait)).one()
+        assert (wait.ti_id, wait.event_id, wait.resolved_at) == (ti.id, event.id, WAIT_PARKED_AT)
+        assert session.scalars(select(Log.event).where(Log.task_instance_id == ti.id)).all() == ["scheduled"]
+
+    @pytest.mark.parametrize(
+        ("follow_up_stored", "expected_state"),
+        [
+            pytest.param(False, TaskInstanceState.AWAITING_EVENT, id="only-the-triggering-event"),
+            pytest.param(True, TaskInstanceState.SCHEDULED, id="follow-up-event"),
+        ],
+    )
+    def test_triggering_event_of_the_run_never_resumes_its_own_task(
+        self, client, session, running_ti, follow_up_stored, expected_state
+    ):
+        triggering = _store_event(session, dedup_key="triggering", minutes_after_run_after=0)
+        running_ti.dag_run.run_type = DagRunType.EVENT_TRIGGERED
+        running_ti.dag_run.triggering_events.append(triggering)
+        follow_up_id = None
+        if follow_up_stored:
+            follow_up_id = _store_event(session, dedup_key="follow-up", minutes_after_run_after=1).id
+        session.commit()
+
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state", json=_build_park_payload()
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.get(TaskInstance, running_ti.id).state == expected_state
+        wait = session.scalars(select(EventWait)).one()
+        assert (wait.match_after, wait.event_id) == (WAIT_RUN_AFTER, follow_up_id)
+
+    @pytest.mark.parametrize(
+        ("later_event_stored", "expected_state"),
+        [
+            pytest.param(False, TaskInstanceState.AWAITING_EVENT, id="no-later-event"),
+            pytest.param(True, TaskInstanceState.SCHEDULED, id="later-event"),
+        ],
+    )
+    def test_park_again_replaces_the_wait_and_skips_the_event_already_consumed(
+        self, client, session, running_ti, time_machine, later_event_stored, expected_state
+    ):
+        first = _store_event(session, dedup_key="first", minutes_after_run_after=1)
+        first_id, first_received_at = first.id, first.received_at
+        later_id = None
+        if later_event_stored:
+            later_id = _store_event(session, dedup_key="later", minutes_after_run_after=2).id
+        session.commit()
+        time_machine.move_to(WAIT_PARKED_AT, tick=False)
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state", json=_build_park_payload()
+        )
+        assert response.status_code == 204
+        session.expire_all()
+        assert session.scalars(select(EventWait.event_id)).one() == first_id
+        # A worker runs the resumed task, which then waits for the next event of the same kind.
+        session.execute(
+            update(TaskInstance).where(TaskInstance.id == running_ti.id).values(state=State.RUNNING)
+        )
+        session.commit()
+        parked_again_at = WAIT_PARKED_AT + timedelta(minutes=5)
+        time_machine.move_to(parked_again_at, tick=False)
+
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json=_build_park_payload(next_kwargs={"attempt": 2}),
+        )
+
+        assert response.status_code == 204
+        session.expire_all()
+        ti = session.get(TaskInstance, running_ti.id)
+        assert ti.state == expected_state
+        assert deserialize(ti.next_kwargs)["attempt"] == 2
+        wait = session.scalars(select(EventWait)).one()
+        assert (wait.ti_id, wait.match_after, wait.created_at) == (ti.id, first_received_at, parked_again_at)
+        assert (wait.event_id, wait.resolved_at) == (later_id, parked_again_at if later_id else None)
+
+    @pytest.mark.parametrize("previous_state", [State.QUEUED, State.SCHEDULED, State.SUCCESS])
+    def test_park_is_rejected_when_the_task_is_not_running(
+        self, client, session, create_task_instance, previous_state
+    ):
+        ti = create_task_instance(
+            task_id="wait_for_checks",
+            state=previous_state,
+            run_after=WAIT_RUN_AFTER,
+            start_date=DEFAULT_START_DATE,
+            session=session,
+        )
+        _store_event(session, dedup_key="stored", minutes_after_run_after=1)
+        session.commit()
+
+        response = client.patch(f"/execution/task-instances/{ti.id}/state", json=_build_park_payload())
+
+        assert response.status_code == 409
+        assert response.json()["detail"] == {
+            "reason": "invalid_state",
+            "message": "TI was not in the running state so it cannot be updated",
+            "previous_state": previous_state,
+        }
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == previous_state
+        assert session.scalars(select(EventWait)).all() == []
+
+    def test_park_of_an_already_parked_task_changes_nothing(self, client, session, running_ti):
+        park_url = f"/execution/task-instances/{running_ti.id}/state"
+        assert client.patch(park_url, json=_build_park_payload()).status_code == 204
+        _store_event(session, dedup_key="arrived-while-parked", minutes_after_run_after=1)
+        session.commit()
+
+        response = client.patch(
+            park_url,
+            json=_build_park_payload(subscription={"source": "other", "type": "other"}, timeout="PT1H"),
+        )
+
+        assert response.status_code == 200
+        assert response.content == b""
+        session.expire_all()
+        ti = session.get(TaskInstance, running_ti.id)
+        assert (ti.state, ti.trigger_timeout) == (TaskInstanceState.AWAITING_EVENT, None)
+        wait = session.scalars(select(EventWait)).one()
+        assert (wait.source, wait.type, wait.event_id) == (WAIT_SOURCE, WAIT_TYPE, None)
+
+    @pytest.mark.parametrize(
+        "timeout", [pytest.param({}, id="no-timeout"), pytest.param({"timeout": "PT2H"}, id="timeout")]
+    )
+    @mock.patch.object(
+        task_instances_route, "find_matching_event", autospec=True, side_effect=RuntimeError("lookup failed")
+    )
+    def test_error_while_parking_fails_the_task(
+        self, mock_find_matching_event, client, session, running_ti, timeout
+    ):
+        """The payload-only fields must stay out of the fallback update, which would answer 500 otherwise."""
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state", json=_build_park_payload(**timeout)
+        )
+
+        assert response.status_code == 204
+        mock_find_matching_event.assert_called_once()
+        session.expire_all()
+        assert session.get(TaskInstance, running_ti.id).state == TaskInstanceState.FAILED
+        assert session.scalars(select(EventWait)).all() == []
+
+    @mock.patch.object(
+        task_instances_route,
+        "_create_ti_state_update_query_and_update_state",
+        autospec=True,
+        side_effect=RuntimeError("update failed"),
+    )
+    def test_error_while_parking_for_input_with_a_timeout_fails_the_task(
+        self, mock_create_update, client, session, running_ti
+    ):
+        """``timeout`` is kept out of the fallback update for every payload that carries it."""
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json={"state": "awaiting_input", "next_method": "execute_complete", "timeout": "PT2H"},
+        )
+
+        assert response.status_code == 204
+        mock_create_update.assert_called_once()
+        session.expire_all()
+        assert session.get(TaskInstance, running_ti.id).state == TaskInstanceState.FAILED
+
+    @pytest.mark.parametrize(
+        "payload_overrides",
+        [
+            pytest.param({"subscription": None}, id="subscription-null"),
+            pytest.param({"subscription": {"source": WAIT_SOURCE}}, id="type-missing"),
+            pytest.param({"subscription": {"source": "", "type": WAIT_TYPE}}, id="source-empty"),
+            pytest.param({"subscription": {"source": "git hub", "type": WAIT_TYPE}}, id="source-with-space"),
+            pytest.param({"subscription": {"source": WAIT_SOURCE, "type": "t" * 251}}, id="type-too-long"),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": "pushed\u00e9"}}, id="type-not-ascii"
+            ),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": {"pr_number": 42}}},
+                id="match-value-not-a-string",
+            ),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "conf": {"sha": "head.sha"}}},
+                id="subscription-with-conf",
+            ),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": {"": "42"}}},
+                id="match-key-name-empty",
+            ),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": {"__type": "Pointer"}}},
+                id="match-key-name-no-event-can-carry",
+            ),
+            pytest.param(
+                {
+                    "subscription": {
+                        "source": WAIT_SOURCE,
+                        "type": WAIT_TYPE,
+                        # {"k":"<value>"} is 8 bytes around the value: one byte over the bound.
+                        "match": {"k": "v" * (MAX_EVENT_KEYS_SIZE - 7)},
+                    }
+                },
+                id="match-larger-than-the-keys-of-any-event",
+            ),
+            pytest.param(
+                {"subscription": {"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": {"k": "a\u0000b"}}},
+                id="match-value-no-database-stores",
+            ),
+        ],
+    )
+    def test_park_rejects_an_invalid_payload(self, client, session, running_ti, payload_overrides):
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json=_build_park_payload(**payload_overrides),
+        )
+
+        assert response.status_code == 422
+        session.expire_all()
+        assert session.get(TaskInstance, running_ti.id).state == State.RUNNING
+        assert session.scalars(select(EventWait)).all() == []
+
+    def test_park_accepts_a_match_as_large_as_the_keys_of_an_event_can_be(self, client, session, running_ti):
+        match = {"k": "v" * (MAX_EVENT_KEYS_SIZE - 8)}
+
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json=_build_park_payload(subscription={"source": WAIT_SOURCE, "type": WAIT_TYPE, "match": match}),
+        )
+
+        assert response.status_code == 204
+        assert session.scalars(select(EventWait.match)).one() == match
+
+    def test_park_without_match_waits_for_any_event_of_the_type(self, client, session, running_ti):
+        response = client.patch(
+            f"/execution/task-instances/{running_ti.id}/state",
+            json=_build_park_payload(subscription={"source": WAIT_SOURCE, "type": WAIT_TYPE}),
+        )
+
+        assert response.status_code == 204
+        assert session.scalars(select(EventWait.match)).one() == {}
 
 
 class TestTISkipDownstream:

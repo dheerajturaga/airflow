@@ -70,6 +70,7 @@ class SerializedBaseOperator(DAGNode):
     _is_empty: bool
     _arg_bindings: list[dict[str, Any]] | None = None
     _external_clear_target: dict[str, Any] | None = None
+    _event_wait_subscriptions: list[dict[str, Any]] | None = None
     _needs_expansion: bool
     _task_display_name: str | None = None
     _weight_rule: str | PriorityWeightStrategy = "downstream"

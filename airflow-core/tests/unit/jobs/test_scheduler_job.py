@@ -19,13 +19,14 @@ from __future__ import annotations
 
 import contextlib
 import datetime
+import itertools
 import logging
 import os
 import re
 import threading
 import time
 from collections import Counter, deque
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from datetime import timedelta
@@ -68,6 +69,7 @@ from airflow.callbacks.database_callback_sink import DatabaseCallbackSink
 from airflow.dag_processing.collection import AssetModelOperation, DagModelOperation
 from airflow.dag_processing.dagbag import DagBag, sync_bag_to_db
 from airflow.dag_processing.maintenance import cleanup_processor_metadata
+from airflow.events.waits import EventPosition, ResumedWaits, find_wait_matches, resume_matched_waits
 from airflow.exceptions import AirflowConfigException, AirflowException, DeserializationError, TaskNotFound
 from airflow.executors.base_executor import BaseExecutor
 from airflow.executors.executor_constants import MOCK_EXECUTOR
@@ -115,7 +117,7 @@ from airflow.models.db_callback_request import DbCallbackRequest
 from airflow.models.deadline import Deadline
 from airflow.models.deadline_alert import DeadlineAlert
 from airflow.models.dynamic_region import SENTINEL_REGION_ID, DynamicRegion
-from airflow.models.event import Event, EventDagRunQueue, dag_run_event_association_table
+from airflow.models.event import Event, EventDagRunQueue, EventWait, dag_run_event_association_table
 from airflow.models.hitl import HITLDetail
 from airflow.models.log import Log, resolve_team_name
 from airflow.models.pool import Pool, PoolStats
@@ -3690,6 +3692,7 @@ class TestSchedulerJob:
             "queued": TaskInstanceState.QUEUED,
             "deferred": TaskInstanceState.DEFERRED,
             "awaiting_input": TaskInstanceState.AWAITING_INPUT,
+            "awaiting_event": TaskInstanceState.AWAITING_EVENT,
             "scheduled": TaskInstanceState.SCHEDULED,
             "success": TaskInstanceState.SUCCESS,
         }
@@ -3724,8 +3727,8 @@ class TestSchedulerJob:
         concurrency_map.add_selected_task_instance(selected)
 
         assert concurrency_map.dag_run_active_tasks_map["limited", "second"] == 2
-        # Loaded on first use. Deferred and awaiting input task instances count for their task, as well as
-        # the selected one.
+        # Loaded on first use. Deferred, awaiting input and awaiting event task instances count for their
+        # task, as well as the selected one.
         assert {
             task_id: concurrency_map.get_task_counts("limited", task_id, "first", session=session)
             for task_id in states_in_first_run
@@ -3734,6 +3737,7 @@ class TestSchedulerJob:
             "queued": (2, 1),
             "deferred": (1, 1),
             "awaiting_input": (1, 1),
+            "awaiting_event": (1, 1),
             "scheduled": (0, 0),
             "success": (0, 0),
         }
@@ -4731,6 +4735,25 @@ class TestSchedulerJob:
             self.job_runner._emit_ti_metrics(session=session)
 
         mock_stats.gauge.assert_any_call("ti.running", mock.ANY, tags=expected_tags)
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_emit_ti_metrics_counts_tasks_awaiting_an_event(self, mock_get_backend, dag_maker, session):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        with dag_maker(dag_id="ti_gauge_awaiting_event", session=session):
+            EmptyOperator(task_id="wait")
+        ti = dag_maker.create_dagrun().get_task_instance("wait", session=session)
+        ti.state = TaskInstanceState.AWAITING_EVENT
+        session.flush()
+        self.job_runner = SchedulerJobRunner(job=Job())
+
+        self.job_runner._emit_ti_metrics(session=session)
+
+        mock_stats.gauge.assert_any_call(
+            "ti.awaiting_event",
+            1.0,
+            tags={"queue": "default", "dag_id": "ti_gauge_awaiting_event", "task_id": "wait"},
+        )
 
     def test_enqueue_task_instances_with_queued_state(self, dag_maker, session):
         dag_id = "SchedulerJobTest.test_enqueue_task_instances_with_queued_state"
@@ -5821,6 +5844,60 @@ class TestSchedulerJob:
         timers.enter.assert_called_once_with(
             expected_delay, 1, self.job_runner._run_event_retention_sweep, (timers, interval)
         )
+
+    @conf_vars({("scheduler", "trigger_timeout_check_interval"): "123"})
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_event_wait_timeouts_are_checked_on_the_trigger_timeout_check_interval(
+        self, call_regular_interval
+    ):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(mock.ANY, 123.0, self.job_runner.check_awaiting_event_timeouts)
+
+    @conf_vars({("events", "sweep_interval"): "7"})
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_event_waits_are_resolved_on_the_sweep_interval_without_stopping_scheduling(
+        self, call_regular_interval
+    ):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        self.job_runner._run_scheduler_loop()
+
+        call_regular_interval.assert_any_call(
+            mock.ANY, 7.0, self.job_runner.resolve_event_waits, non_fatal=True
+        )
+
+    @pytest.mark.parametrize("sweep_interval", ["0", "-1"])
+    @mock.patch.object(EventScheduler, "call_regular_interval", autospec=True)
+    def test_event_wait_resolve_sweep_is_not_registered_when_turned_off(
+        self, call_regular_interval, sweep_interval
+    ):
+        scheduler_job = Job()
+        scheduler_job.heartbeat = mock.create_autospec(scheduler_job.heartbeat)
+        self.job_runner = SchedulerJobRunner(
+            job=scheduler_job, num_runs=1, executors=[MockExecutor(do_update=False)]
+        )
+
+        with conf_vars({("events", "sweep_interval"): sweep_interval}):
+            self.job_runner._run_scheduler_loop()
+
+        registered = [
+            call.kwargs["action"] if "action" in call.kwargs else call.args[2]
+            for call in call_regular_interval.call_args_list
+        ]
+        assert self.job_runner.resolve_event_waits not in registered
+        # Timeouts are still handled: a waiting task with a timeout must not wait forever.
+        assert self.job_runner.check_awaiting_event_timeouts in registered
 
     def test_adopt_or_reset_orphaned_tasks(self, dag_maker, session):
         with dag_maker("test_execute_helper_reset_orphaned_tasks", session=session):
@@ -17225,6 +17302,506 @@ class TestSchedulerJobEventTriggered:
 
         assert session.scalar(select(func.count()).select_from(Event)) == 1
         assert commits == []
+
+
+EVENT_WAIT_SOURCE = "github"
+EVENT_WAIT_TYPE = "check_suite.completed"
+
+
+class TestSchedulerJobEventWaits:
+    """The sweeps that resume tasks parked in ``awaiting_event``, with an event or on timeout."""
+
+    @pytest.fixture(autouse=True)
+    def per_test(self, dag_maker: DagMaker, session: Session) -> Generator:
+        _clean_db()
+        self.runner = SchedulerJobRunner(
+            job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+        )
+        with dag_maker(dag_id="event-waiter", session=session):
+            EmptyOperator(task_id="wait")
+        self.dag_maker = dag_maker
+        self.session = session
+        self.parked_at = timezone.utcnow() - timedelta(hours=2)
+        self.run_numbers = itertools.count()
+
+        yield
+
+        _clean_db()
+
+    def _park_task(
+        self,
+        *,
+        pr_number: int | None = None,
+        type: str = EVENT_WAIT_TYPE,
+        timeout_at: datetime.datetime | None = None,
+    ) -> TaskInstance:
+        """Park the task instance of a new Dag run in ``awaiting_event``, as the Execution API does."""
+        run_number = next(self.run_numbers)
+        run = self.dag_maker.create_dagrun(
+            run_id=f"run-{run_number}",
+            logical_date=DEFAULT_DATE + timedelta(days=run_number),
+            run_after=self.parked_at - timedelta(hours=1),
+            session=self.session,
+        )
+        ti = run.get_task_instance("wait", session=self.session)
+        assert ti is not None
+        ti.state = TaskInstanceState.AWAITING_EVENT
+        ti.next_method = "execute_complete"
+        ti.next_kwargs = {}
+        ti.trigger_timeout = timeout_at
+        self.session.add(
+            EventWait(
+                ti_id=ti.id,
+                source=EVENT_WAIT_SOURCE,
+                type=type,
+                match={} if pr_number is None else {"pr_number": str(pr_number)},
+                match_after=run.run_after,
+                created_at=self.parked_at,
+            )
+        )
+        # The resolve sweep works in a session of its own, so it only sees what is committed.
+        self.session.commit()
+        return ti
+
+    def _store_event(
+        self, *, minutes_after_park: int, pr_number: int | None = None, type: str = EVENT_WAIT_TYPE
+    ) -> Event:
+        event = Event(
+            source=EVENT_WAIT_SOURCE,
+            type=type,
+            dedup_key=f"delivery-{type}-{minutes_after_park}-{pr_number}",
+            keys={} if pr_number is None else {"pr_number": str(pr_number)},
+            payload={"conclusion": "success"},
+            received_at=self.parked_at + timedelta(minutes=minutes_after_park),
+        )
+        self.session.add(event)
+        self.session.commit()
+        return event
+
+    def _reload_task_instance(self, ti: TaskInstance) -> TaskInstance:
+        self.session.expire_all()
+        reloaded = self.session.get(TaskInstance, ti.id)
+        assert reloaded is not None
+        return reloaded
+
+    def _get_states(self, tis: Iterable[TaskInstance]) -> list[str | None]:
+        return [self._reload_task_instance(ti).state for ti in tis]
+
+    def _get_resume_event_id(self, ti: TaskInstance) -> int | None:
+        return (self._reload_task_instance(ti).next_kwargs or {}).get("event", {}).get("id")
+
+    @staticmethod
+    def _get_read_up_to(runner: SchedulerJobRunner, type: str = EVENT_WAIT_TYPE) -> EventPosition | None:
+        return runner._event_wait_reading_state.get_position((EVENT_WAIT_SOURCE, type))
+
+    @mock.patch("airflow.events.waits.RESOLVE_CHUNK_SIZE", 2)
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_resolve_event_waits_resumes_matched_tasks_in_committed_chunks(self, mock_get_backend):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        matched = [self._park_task(pr_number=42) for _ in range(5)]
+        unmatched = self._park_task(pr_number=7)
+        event = self._store_event(minutes_after_park=1, pr_number=42)
+
+        with _count_commits(self.session) as commits:
+            self.runner.resolve_event_waits()
+
+        assert self._get_states([*matched, unmatched]) == [
+            *[TaskInstanceState.SCHEDULED] * 5,
+            TaskInstanceState.AWAITING_EVENT,
+        ]
+        assert [self._get_resume_event_id(ti) for ti in matched] == [event.id] * 5
+        waits = self.session.scalars(select(EventWait).where(EventWait.event_id == event.id)).all()
+        assert sorted(wait.ti_id for wait in waits) == sorted(ti.id for ti in matched)
+        assert all(wait.resolved_at is not None for wait in waits)
+        # Chunks of 2, 2 and 1, each committed on its own.
+        assert len(commits) == 3
+        assert [
+            call for call in mock_stats.incr.call_args_list if call.args[0] == "event.waits_resolved"
+        ] == [
+            mock.call("event.waits_resolved", count=2),
+            mock.call("event.waits_resolved", count=2),
+            mock.call("event.waits_resolved", count=1),
+        ]
+        assert self._get_read_up_to(self.runner) == EventPosition(event.received_at, event.id)
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_resolve_event_waits_without_new_events_costs_one_query_and_one_per_waited_pair(
+        self, mock_get_backend
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        waiting = [
+            self._park_task(pr_number=42),
+            self._park_task(pr_number=7),
+            self._park_task(type="pull_request.closed"),
+        ]
+
+        with count_queries() as queries:
+            self.runner.resolve_event_waits()
+
+        assert sum(queries.values()) == 3
+        assert self._get_states(waiting) == [TaskInstanceState.AWAITING_EVENT] * 3
+        assert self._get_read_up_to(self.runner) is None
+        assert not [call for call in mock_stats.incr.call_args_list if call.args[0].startswith("event.")]
+
+    @mock.patch("airflow.events.waits.with_row_locks", autospec=True)
+    def test_resolve_event_waits_reads_the_event_of_a_skipped_row_again(self, mock_with_row_locks):
+        first, locked_elsewhere, last = (self._park_task(pr_number=number) for number in (1, 2, 3))
+        other_pair = self._park_task(type="pull_request.closed")
+        # Two hours old, so the next sweep reads only what follows the position it is left with.
+        events = [self._store_event(minutes_after_park=10 * number, pr_number=number) for number in (1, 2, 3)]
+        other_event = self._store_event(minutes_after_park=40, type="pull_request.closed")
+
+        def _skip_locked_row(query, **_):
+            # Simulate SKIP LOCKED skipping the row, e.g. held by another scheduler.
+            return query.where(TaskInstance.id != locked_elsewhere.id)
+
+        mock_with_row_locks.side_effect = _skip_locked_row
+
+        self.runner.resolve_event_waits()
+
+        assert self._get_states([first, locked_elsewhere, last, other_pair]) == [
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.AWAITING_EVENT,
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.SCHEDULED,
+        ]
+        # Back to just before the earliest event that was not applied; the other pair is not touched.
+        assert self._get_read_up_to(self.runner) == EventPosition(events[1].received_at, events[1].id - 1)
+        assert self._get_read_up_to(self.runner, "pull_request.closed") == EventPosition(
+            other_event.received_at, other_event.id
+        )
+
+        mock_with_row_locks.side_effect = with_row_locks
+        self.runner.resolve_event_waits()
+
+        assert self._get_states([locked_elsewhere]) == [TaskInstanceState.SCHEDULED]
+        assert self._get_resume_event_id(locked_elsewhere) == events[1].id
+        assert self._get_read_up_to(self.runner) == EventPosition(events[2].received_at, events[2].id)
+        assert self._get_read_up_to(self.runner, "pull_request.closed") is None
+
+    @pytest.mark.backend("postgres", "mysql")
+    def test_resolve_event_waits_does_not_wait_on_a_task_instance_locked_elsewhere(self):
+        locked, free = (self._park_task(pr_number=number) for number in (1, 2))
+        events = [self._store_event(minutes_after_park=10 * number, pr_number=number) for number in (1, 2)]
+
+        with ThreadPoolExecutor(max_workers=1) as pool, create_session(scoped=False) as locker:
+            locker.execute(select(TaskInstance.id).where(TaskInstance.id == locked.id).with_for_update())
+            future = pool.submit(self.runner.resolve_event_waits)
+            try:
+                future.result(timeout=10)
+            finally:
+                locker.rollback()
+
+        assert self._get_states([locked, free]) == [
+            TaskInstanceState.AWAITING_EVENT,
+            TaskInstanceState.SCHEDULED,
+        ]
+        assert self._get_read_up_to(self.runner) == EventPosition(events[0].received_at, events[0].id - 1)
+
+        self.runner.resolve_event_waits()
+
+        assert self._get_states([locked]) == [TaskInstanceState.SCHEDULED]
+        assert self._get_resume_event_id(locked) == events[0].id
+
+    @pytest.mark.backend("postgres", "mysql")
+    @mock.patch("airflow.events.waits.resume_matched_waits", autospec=True)
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_two_schedulers_that_match_the_same_wait_resume_its_task_once(
+        self, mock_get_backend, mock_resume_matched_waits
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        ti = self._park_task(pr_number=42)
+        event = self._store_event(minutes_after_park=1, pr_number=42)
+        other_runner = SchedulerJobRunner(
+            job=Job(job_type=SchedulerJobRunner.job_type), executors=[MockExecutor(do_update=False)]
+        )
+        first_resumed_uncommitted = threading.Event()
+        other_sweep_done = threading.Event()
+        resumed_by_call: list[ResumedWaits] = []
+        other_sweep_finished_while_first_held_its_lock: list[bool] = []
+
+        def _resume_and_keep_the_first_transaction_open(matches, *, session):
+            resumed = resume_matched_waits(matches, session=session)
+            resumed_by_call.append(resumed)
+            if not first_resumed_uncommitted.is_set():
+                # The first scheduler has resumed the task and not committed: it holds the row lock
+                # until the other scheduler is through.
+                first_resumed_uncommitted.set()
+                other_sweep_finished_while_first_held_its_lock.append(other_sweep_done.wait(timeout=10))
+            return resumed
+
+        mock_resume_matched_waits.side_effect = _resume_and_keep_the_first_transaction_open
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            future = pool.submit(self.runner.resolve_event_waits)
+            try:
+                assert first_resumed_uncommitted.wait(timeout=10)
+                # Uncommitted changes are invisible, so this sweep finds the same match.
+                other_runner.resolve_event_waits()
+            finally:
+                other_sweep_done.set()
+            future.result(timeout=10)
+
+        # Skipped the locked row instead of waiting for the first scheduler to commit.
+        assert other_sweep_finished_while_first_held_its_lock == [True]
+        assert [
+            [match.ti_id for match in call.args[0]] for call in mock_resume_matched_waits.call_args_list
+        ] == [
+            [ti.id],
+            [ti.id],
+        ]
+        assert resumed_by_call == [ResumedWaits({ti.id}, set()), ResumedWaits(set(), set())]
+        assert self._get_read_up_to(self.runner) == EventPosition(event.received_at, event.id)
+        assert self._get_read_up_to(other_runner) == EventPosition(event.received_at, event.id - 1)
+
+        resolved_at = self.session.scalar(select(EventWait.resolved_at).where(EventWait.ti_id == ti.id))
+        other_runner.resolve_event_waits()
+
+        # Nothing waits any more: the event is not read again and no second resume is attempted.
+        assert mock_resume_matched_waits.call_count == 2
+        assert self._get_read_up_to(other_runner) is None
+        assert self._get_states([ti]) == [TaskInstanceState.SCHEDULED]
+        assert self._get_resume_event_id(ti) == event.id
+        wait = self.session.get(EventWait, ti.id)
+        assert wait is not None
+        assert (wait.event_id, wait.resolved_at) == (event.id, resolved_at)
+        assert resolved_at is not None
+        assert [
+            call for call in mock_stats.incr.call_args_list if call.args[0] == "event.waits_resolved"
+        ] == [mock.call("event.waits_resolved", count=1)]
+
+    @pytest.mark.backend("postgres", "mysql")
+    def test_check_awaiting_event_timeouts_does_not_wait_on_a_task_instance_locked_elsewhere(self):
+        past = timezone.utcnow() - timedelta(seconds=60)
+        locked, free = (self._park_task(timeout_at=past) for _ in range(2))
+        # A timeout is handled once the resolve sweep has read the events the task waits for.
+        self.runner.resolve_event_waits()
+
+        with ThreadPoolExecutor(max_workers=1) as pool, create_session(scoped=False) as locker:
+            locker.execute(select(TaskInstance.id).where(TaskInstance.id == locked.id).with_for_update())
+            future = pool.submit(self.runner.check_awaiting_event_timeouts)
+            try:
+                future.result(timeout=10)
+            finally:
+                locker.rollback()
+
+        assert self._get_states([locked, free]) == [
+            TaskInstanceState.AWAITING_EVENT,
+            TaskInstanceState.SCHEDULED,
+        ]
+
+    @pytest.mark.parametrize("change", ["task-marked-failed", "event-deleted"])
+    @mock.patch("airflow.events.waits.find_wait_matches", autospec=True)
+    def test_resolve_event_waits_leaves_a_match_that_no_longer_holds(self, mock_find_wait_matches, change):
+        resumed, changed = (self._park_task(pr_number=number) for number in (1, 2))
+        events = [self._store_event(minutes_after_park=10 * number, pr_number=number) for number in (1, 2, 3)]
+        # Satisfies the same wait as the second event, which is the earlier of the two.
+        later_event = self._store_event(minutes_after_park=40, pr_number=2)
+
+        def _change_after_the_matches_were_found(**kwargs):
+            matches = find_wait_matches(**kwargs)
+            with create_session(scoped=False) as other_session:
+                if change == "task-marked-failed":
+                    other_session.get(TaskInstance, changed.id).state = TaskInstanceState.FAILED
+                else:
+                    other_session.execute(delete(Event).where(Event.id == events[1].id))
+            return matches
+
+        mock_find_wait_matches.side_effect = _change_after_the_matches_were_found
+
+        self.runner.resolve_event_waits()
+
+        assert self._get_states([resumed, changed]) == [
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.FAILED if change == "task-marked-failed" else TaskInstanceState.AWAITING_EVENT,
+        ]
+        assert self._get_resume_event_id(changed) is None
+        # Back to just before the event of the match, although the event itself may be gone.
+        assert self._get_read_up_to(self.runner) == EventPosition(events[1].received_at, events[1].id - 1)
+
+        mock_find_wait_matches.side_effect = find_wait_matches
+        self.runner.resolve_event_waits()
+
+        # The wait whose event was deleted gets the next event that satisfies it.
+        assert self._get_resume_event_id(changed) == (
+            None if change == "task-marked-failed" else later_event.id
+        )
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_resolve_event_waits_reports_a_task_that_cannot_be_resumed_on_its_own(
+        self, mock_get_backend, caplog
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        resumable, unresumable = (self._park_task(pr_number=number) for number in (1, 2))
+        # Stored kwargs that do not decode into a dict.
+        self.session.get(TaskInstance, unresumable.id).next_kwargs = {
+            "__classname__": "not.allowed.Thing",
+            "__version__": 1,
+            "__data__": {},
+        }
+        self.session.commit()
+        events = [self._store_event(minutes_after_park=10 * number, pr_number=number) for number in (1, 2)]
+
+        self.runner.resolve_event_waits()
+
+        assert self._get_states([resumable, unresumable]) == [TaskInstanceState.SCHEDULED] * 2
+        assert self._reload_task_instance(unresumable).next_method == "__fail__"
+        assert [call for call in mock_stats.incr.call_args_list if call.args[0].startswith("event.")] == [
+            mock.call("event.waits_resolved", count=1)
+        ]
+        assert "AWAITING_EVENT resolve sweep: 1 resumed with an event, 1 could not be resumed" in caplog
+        # Its match is applied, so the sweep does not read the event again for it.
+        assert self._get_read_up_to(self.runner) == EventPosition(events[1].received_at, events[1].id)
+
+    @mock.patch("airflow.events.waits.SWEEP_TIME_BUDGET", 0.0)
+    @mock.patch("airflow.events.waits.RESOLVE_CHUNK_SIZE", 2)
+    def test_resolve_event_waits_leaves_a_backlog_over_its_time_budget_to_the_next_sweeps(self):
+        tis = [self._park_task(pr_number=number) for number in range(5)]
+        for number in range(5):
+            self._store_event(minutes_after_park=10 * (number + 1), pr_number=number)
+
+        resumed_after_each_sweep = []
+        for _ in range(3):
+            # time.monotonic is not moved by time_machine: the time is up after the first chunk.
+            self.runner.resolve_event_waits()
+            resumed_after_each_sweep.append(self._get_states(tis).count(TaskInstanceState.SCHEDULED))
+
+        assert resumed_after_each_sweep == [2, 4, 5]
+
+    @mock.patch("airflow.events.waits.resume_matched_waits", autospec=True)
+    def test_resolve_event_waits_keeps_its_reading_state_when_it_fails(self, mock_resume_matched_waits):
+        # Read now: the failing sweep rolls back and closes the session this test shares with it.
+        ti_id = self._park_task().id
+        # Followed by a later event, so a reading state that had moved on would hide it.
+        earliest_id = self._store_event(minutes_after_park=10).id
+        self._store_event(minutes_after_park=20)
+        mock_resume_matched_waits.side_effect = RuntimeError("database is gone")
+
+        with pytest.raises(RuntimeError, match="database is gone"):
+            self.runner.resolve_event_waits()
+
+        assert self._get_read_up_to(self.runner) is None
+
+        mock_resume_matched_waits.side_effect = resume_matched_waits
+        self.runner.resolve_event_waits()
+
+        ti = self.session.get(TaskInstance, ti_id)
+        assert (ti.state, ti.next_kwargs["event"]["id"]) == (TaskInstanceState.SCHEDULED, earliest_id)
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_check_awaiting_event_timeouts_resumes_tasks_past_their_timeout(self, mock_get_backend, caplog):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        past = timezone.utcnow() - timedelta(seconds=60)
+        timed_out = self._park_task(pr_number=1, timeout_at=past)
+        resolved = self._park_task(pr_number=2, timeout_at=past)
+        unresumable = self._park_task(pr_number=3, timeout_at=past)
+        not_yet = self._park_task(pr_number=1, timeout_at=timezone.utcnow() + timedelta(seconds=60))
+        without_timeout = self._park_task(pr_number=1)
+        # Stored kwargs that do not decode into a dict.
+        self.session.get(TaskInstance, unresumable.id).next_kwargs = {
+            "__classname__": "not.allowed.Thing",
+            "__version__": 1,
+            "__data__": {},
+        }
+        self.session.commit()
+        # A timeout is handled once the resolve sweep has read the events the task waits for.
+        self.runner.resolve_event_waits()
+        event = self._store_event(minutes_after_park=1, pr_number=2)
+
+        self.runner.check_awaiting_event_timeouts(session=self.session)
+
+        assert self._get_states([timed_out, resolved, unresumable, not_yet, without_timeout]) == [
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.SCHEDULED,
+            TaskInstanceState.AWAITING_EVENT,
+            TaskInstanceState.AWAITING_EVENT,
+        ]
+        timed_out, resolved, unresumable = (
+            self.session.get(TaskInstance, ti.id) for ti in (timed_out, resolved, unresumable)
+        )
+        # Resumed into the method the task parked with, where the operator raises the timeout error.
+        assert (timed_out.next_method, timed_out.next_kwargs["event"]["error_type"]) == (
+            "execute_complete",
+            "timeout",
+        )
+        assert (resolved.next_method, resolved.next_kwargs["event"]["id"]) == ("execute_complete", event.id)
+        assert unresumable.next_method == "__fail__"
+        assert self.session.get(EventWait, resolved.id).event_id == event.id
+        assert [call for call in mock_stats.incr.call_args_list if call.args[0].startswith("event.")] == [
+            mock.call("event.waits_resolved", count=1),
+            mock.call("event.waits_timed_out", count=1),
+        ]
+        assert (
+            "AWAITING_EVENT timeout sweep: 1 resumed with an event, 1 timed out, 1 could not be resumed"
+            in caplog
+        )
+
+    @pytest.mark.parametrize(
+        ("sweep_interval", "is_state_passed"),
+        [
+            pytest.param("5", True, id="sweep-on"),
+            pytest.param("0", False, id="sweep-off"),
+            pytest.param("-1", False, id="sweep-off-negative"),
+        ],
+    )
+    @mock.patch("airflow.events.waits.expire_event_waits", autospec=True, return_value=(0, 0, 0))
+    def test_check_awaiting_event_timeouts_tells_the_last_lookup_how_far_a_sweep_that_runs_has_read(
+        self, mock_expire_event_waits, sweep_interval, is_state_passed
+    ):
+        with conf_vars({("events", "sweep_interval"): sweep_interval}):
+            self.runner.check_awaiting_event_timeouts(session=self.session)
+
+        mock_expire_event_waits.assert_called_once_with(
+            session=self.session, state=self.runner._event_wait_reading_state if is_state_passed else None
+        )
+
+    @pytest.mark.parametrize(
+        ("sweep_interval", "expected_before_the_sweep"),
+        [
+            pytest.param("5", TaskInstanceState.AWAITING_EVENT, id="sweep-on"),
+            # No sweep will ever read the events, so the timeout cannot wait for one.
+            pytest.param("0", TaskInstanceState.SCHEDULED, id="sweep-off"),
+        ],
+    )
+    def test_check_awaiting_event_timeouts_waits_for_the_resolve_sweep_to_read_the_events(
+        self, sweep_interval, expected_before_the_sweep
+    ):
+        ti = self._park_task(timeout_at=timezone.utcnow() - timedelta(seconds=60))
+
+        with conf_vars({("events", "sweep_interval"): sweep_interval}):
+            # As after a scheduler restart: the resolve sweep has not run yet.
+            self.runner.check_awaiting_event_timeouts(session=self.session)
+            state_before_the_sweep = self._get_states([ti])
+
+            self.runner.resolve_event_waits()
+            self.runner.check_awaiting_event_timeouts(session=self.session)
+
+        assert state_before_the_sweep == [expected_before_the_sweep]
+        assert self._get_states([ti]) == [TaskInstanceState.SCHEDULED]
+
+    @mock.patch("airflow._shared.observability.metrics.stats._get_backend", autospec=True)
+    def test_check_awaiting_event_timeouts_does_nothing_before_a_timeout_passes(
+        self, mock_get_backend, caplog
+    ):
+        mock_stats = mock.MagicMock(spec=StatsLogger)
+        mock_get_backend.return_value = mock_stats
+        not_yet = self._park_task(timeout_at=timezone.utcnow() + timedelta(seconds=60))
+        # Would resume the task, but that is the resolve sweep's work while the timeout has not passed.
+        self._store_event(minutes_after_park=1)
+
+        with count_queries() as queries:
+            self.runner.check_awaiting_event_timeouts(session=self.session)
+
+        assert sum(queries.values()) == 1
+        assert self._get_states([not_yet]) == [TaskInstanceState.AWAITING_EVENT]
+        assert not [call for call in mock_stats.incr.call_args_list if call.args[0].startswith("event.")]
+        assert not [entry for entry in caplog.entries if "AWAITING_EVENT" in entry["event"]]
 
 
 @pytest.mark.need_serialized_dag

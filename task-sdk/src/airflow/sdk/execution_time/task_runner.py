@@ -57,6 +57,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TIEventWaitSubscription,
     TIRunContext,
 )
 from airflow.sdk.bases.operator import BaseOperator, ExecutorSafeguard
@@ -94,6 +95,7 @@ from airflow.sdk.exceptions import (
     AirflowTaskTerminated,
     AirflowTaskTimeout,
     ErrorType,
+    TaskAwaitingEvent,
     TaskAwaitingInput,
     TaskDeferred,
     TaskNotFound,
@@ -102,6 +104,7 @@ from airflow.sdk.execution_time.bundles import initialize_ti_bundle
 from airflow.sdk.execution_time.callback_runner import create_executable_runner
 from airflow.sdk.execution_time.comms import (
     AssetEventDagRunReferenceResult,
+    AwaitEventTask,
     AwaitInputTask,
     CommsDecoder,
     DagResult,
@@ -1673,6 +1676,37 @@ def _await_input_task(
     return msg, state
 
 
+def _await_event_task(
+    awaiting: TaskAwaitingEvent, ti: RuntimeTaskInstance, context: Context, log: Logger
+) -> tuple[ToSupervisor, TaskInstanceState]:
+    """Build the message that parks a task in AWAITING_EVENT until a matching event arrives."""
+    log.info("Pausing task as AWAITING_EVENT.", dag_id=ti.dag_id, task_id=ti.task_id, run_id=ti.run_id)
+
+    from airflow.sdk.serde import serialize as serde_serialize
+
+    subscription = awaiting.subscription
+    # FromRun values are resolved here, once: the API server stores and compares plain strings only.
+    match = subscription.resolve_match(context["dag_run"].conf)
+    next_kwargs = serde_serialize(awaiting.kwargs or {})
+
+    if TYPE_CHECKING:
+        assert isinstance(next_kwargs, dict)
+
+    timeout = awaiting.timeout
+    if isinstance(timeout, int | float):
+        timeout = timedelta(seconds=timeout)
+
+    msg = AwaitEventTask(
+        timeout=timeout,
+        next_method=awaiting.method_name,
+        next_kwargs=next_kwargs,
+        subscription=TIEventWaitSubscription(source=subscription.source, type=subscription.type, match=match),
+    )
+    state = TaskInstanceState.AWAITING_EVENT
+
+    return msg, state
+
+
 def _run_task_and_map_outcome(
     ti: RuntimeTaskInstance,
     context: Context,
@@ -1686,6 +1720,7 @@ def _run_task_and_map_outcome(
         AirflowSkipException,
         DagRunTriggerException,
         DownstreamTasksSkipped,
+        TaskAwaitingEvent,
         TaskAwaitingInput,
         TaskDeferred,
     )
@@ -1772,6 +1807,9 @@ def _run_task_and_map_outcome(
     except TaskAwaitingInput as awaiting:
         log.info("::group::Post Execute")
         msg, state = _await_input_task(awaiting, ti, log)
+    except TaskAwaitingEvent as awaiting_event:
+        log.info("::group::Post Execute")
+        msg, state = _await_event_task(awaiting_event, ti, context, log)
     except AirflowSkipException as e:
         log.info("::group::Post Execute")
         if e.args:
@@ -2021,9 +2059,10 @@ def _handle_handler_failure(
 
     Handlers reach this by talking to the API server -- a missing Dag makes
     ``_handle_trigger_dag_run`` raise ``AirflowRuntimeError`` -- or by serializing
-    user-supplied values, since ``_defer_task`` and ``_await_input_task`` run
-    ``serde_serialize`` over kwargs and it raises ``TypeError`` for anything it has no
-    serializer for.
+    user-supplied values, since ``_defer_task``, ``_await_input_task`` and ``_await_event_task``
+    run ``serde_serialize`` over kwargs and it raises ``TypeError`` for anything it has no
+    serializer for. ``_await_event_task`` also raises ``ValueError`` when a ``FromRun`` value of
+    the subscription cannot be read from the Dag run's conf.
 
     The handler chain's own classifications are preserved rather than routing everything
     through the retry-count check, so an exception that means "do not retry" still means

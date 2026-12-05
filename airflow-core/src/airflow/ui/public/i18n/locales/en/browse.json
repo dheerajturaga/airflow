@@ -68,6 +68,7 @@
       "occurredAt": "Occurred At",
       "payload": "Payload",
       "receivedAt": "Received At",
+      "resumedTaskInstances": "Resumed Task Instances",
       "source": "Source",
       "triggeredRuns": "Triggered Dag Runs",
       "type": "Type"
@@ -79,6 +80,8 @@
       "description": "Events are deleted once they are older than the retention period, so this one has most likely expired.",
       "title": "This event no longer exists"
     },
+    "resolvedWaits": "Resolved Waits",
+    "resolvedWaitsNote": "Only task instances of Dags you can read are listed.",
     "triggeredRunsNote": "Only runs of Dags you can read are listed."
   },
   "triggers": {

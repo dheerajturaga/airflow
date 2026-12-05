@@ -32,6 +32,7 @@ from airflow.sdk.bases.decorator import FParams, FReturn, Task, TaskDecorator, _
 from airflow.sdk.definitions.dag import dag
 from airflow.sdk.definitions.decorators.condition import AnyConditionFunc
 from airflow.sdk.definitions.decorators.task_group import task_group
+from airflow.sdk.definitions.event import EventSubscription
 
 # Please keep this in sync with __init__.py's __all__.
 __all__ = [
@@ -890,6 +891,29 @@ class TaskDecoratorCollection:
         """
     @overload
     def sensor(self, python_callable: Callable[FParams, FReturn] | None = None) -> Task[FParams, FReturn]: ...
+    # Not an overload pair like the others: ``subscription`` is required, so there is no bare form.
+    # The parameters of the task are left open because the function's ``event`` parameter is
+    # filled in by the task, not by the caller.
+    def wait_for_event(
+        self,
+        *,
+        subscription: EventSubscription,
+        timeout: timedelta | None = None,
+        multiple_outputs: bool | None = None,
+        **kwargs,
+    ) -> Callable[[Callable[..., FReturn]], Task[..., FReturn]]:
+        """
+        Wraps a Python function into a task that waits for an event before the function runs.
+
+        The task holds no worker slot while it waits. The function is called once a matching event
+        has arrived and receives it as the keyword argument ``event``.
+
+        :param subscription: The events to wait for. A ``FromRun`` value in its ``match`` is read
+            from the conf of the task's Dag run.
+        :param timeout: How long to wait before the task fails. ``None`` waits without a limit.
+        :param multiple_outputs: If set, the function's return value is unrolled to multiple XCom
+            values. Dict will unroll to XCom values with keys as XCom keys. Defaults to False.
+        """
     @overload
     def pyspark(  # type: ignore[misc]
         self,

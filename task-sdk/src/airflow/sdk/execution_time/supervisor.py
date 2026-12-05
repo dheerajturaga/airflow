@@ -82,6 +82,7 @@ from airflow.sdk.execution_time.comms import (
     AssetEventsResult,
     AssetResult,
     AssetStateStoreResult,
+    AwaitEventTask,
     AwaitInputTask,
     ClearAssetStateStoreByName,
     ClearAssetStateStoreByUri,
@@ -318,6 +319,7 @@ STATES_SENT_DIRECTLY: frozenset[TaskInstanceState | str] = frozenset(
     {
         TaskInstanceState.DEFERRED,
         TaskInstanceState.AWAITING_INPUT,
+        TaskInstanceState.AWAITING_EVENT,
         TaskInstanceState.UP_FOR_RESCHEDULE,
         TaskInstanceState.UP_FOR_RETRY,
         TaskInstanceState.SUCCESS,
@@ -1669,7 +1671,14 @@ class ActivitySubprocess(WatchedSubprocess):
     _wait_completed: bool = attrs.field(default=False, init=False)
     # Retain the full report until delivery succeeds, including reports deferred until process exit.
     _pending_terminal_state_msg: (
-        TaskState | SucceedTask | RetryTask | DeferTask | RescheduleTask | AwaitInputTask | None
+        TaskState
+        | SucceedTask
+        | RetryTask
+        | DeferTask
+        | RescheduleTask
+        | AwaitInputTask
+        | AwaitEventTask
+        | None
     ) = attrs.field(default=None, init=False)
 
     _last_successful_heartbeat: float = attrs.field(default=0, init=False)
@@ -1864,7 +1873,14 @@ class ActivitySubprocess(WatchedSubprocess):
             )
 
     def _send_terminal_state_msg(
-        self, msg: TaskState | SucceedTask | RetryTask | DeferTask | RescheduleTask | AwaitInputTask
+        self,
+        msg: TaskState
+        | SucceedTask
+        | RetryTask
+        | DeferTask
+        | RescheduleTask
+        | AwaitInputTask
+        | AwaitEventTask,
     ) -> None:
         if self._terminal_state == SERVER_TERMINATED:
             return
@@ -1904,6 +1920,8 @@ class ActivitySubprocess(WatchedSubprocess):
                 self.client.task_instances.reschedule(self.id, msg)
             elif isinstance(msg, AwaitInputTask):
                 self.client.task_instances.await_input(self.id, msg)
+            elif isinstance(msg, AwaitEventTask):
+                self.client.task_instances.await_event(self.id, msg)
         except ServerResponseError as error:
             if error.response.status_code != HTTPStatus.CONFLICT:
                 raise
@@ -2153,7 +2171,7 @@ class ActivitySubprocess(WatchedSubprocess):
         return None, {}
 
     def _handle_suspended_task(
-        self, msg: DeferTask | AwaitInputTask, log: FilteringBoundLogger, req_id: int
+        self, msg: DeferTask | AwaitInputTask | AwaitEventTask, log: FilteringBoundLogger, req_id: int
     ) -> RequestResult:
         self._rendered_map_index = msg.rendered_map_index
         self._send_terminal_state_msg(msg)
@@ -2454,6 +2472,7 @@ class ActivitySubprocess(WatchedSubprocess):
         ),
         **dict(
             [
+                register_request_method(AwaitEventTask, _handle_suspended_task),
                 register_request_method(AwaitInputTask, _handle_suspended_task),
                 register_request_method(ClearAssetStateStoreByName, _handle_clear_asset_state_store_by_name),
                 register_request_method(ClearAssetStateStoreByUri, _handle_clear_asset_state_store_by_uri),

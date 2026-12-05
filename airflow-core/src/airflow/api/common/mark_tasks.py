@@ -254,6 +254,7 @@ def _set_dag_run_terminal_state(
         TaskInstanceState.DEFERRED,
         TaskInstanceState.UP_FOR_RESCHEDULE,
         TaskInstanceState.AWAITING_INPUT,
+        TaskInstanceState.AWAITING_EVENT,
     )
 
     # Mark only RUNNING task instances.
@@ -340,8 +341,8 @@ def set_dag_run_state_to_success(
         previously-running ones (now SUCCESS) and non-finished pending ones (now SKIPPED).
         If ``commit`` is ``False``, this is the list of task instances *that would be* updated.
         ``killed_tis`` contains only the non-teardown task instances that were in an active
-        running state (RUNNING, DEFERRED, UP_FOR_RESCHEDULE, AWAITING_INPUT) and were
-        forcefully terminated — teardown tasks are intentionally excluded because they are
+        running state (RUNNING, DEFERRED, UP_FOR_RESCHEDULE, AWAITING_INPUT, AWAITING_EVENT) and
+        were forcefully terminated — teardown tasks are intentionally excluded because they are
         left running to finish their own cleanup. Use ``killed_tis`` for firing terminal
         listener hooks.
     :raises: ValueError if dag or logical_date is invalid
@@ -378,8 +379,8 @@ def set_dag_run_state_to_failed(
         previously-running ones (now FAILED) and non-finished pending ones (now SKIPPED).
         If ``commit`` is ``False``, this is the list of task instances *that would be* updated.
         ``killed_tis`` contains only the non-teardown task instances that were in an active
-        running state (RUNNING, DEFERRED, UP_FOR_RESCHEDULE, AWAITING_INPUT) and were
-        forcefully terminated — teardown tasks are intentionally excluded because they are
+        running state (RUNNING, DEFERRED, UP_FOR_RESCHEDULE, AWAITING_INPUT, AWAITING_EVENT) and
+        were forcefully terminated — teardown tasks are intentionally excluded because they are
         left running to finish their own cleanup. Use ``killed_tis`` for firing terminal
         listener hooks.
     """

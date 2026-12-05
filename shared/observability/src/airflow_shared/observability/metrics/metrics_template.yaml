@@ -462,6 +462,20 @@ metrics:
     legacy_name: "-"
     name_variables: []
 
+  - name: "event.waits_resolved"
+    description: "Number of tasks in state ``awaiting_event`` that the scheduler resumed because a
+    matching event was stored"
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
+  - name: "event.waits_timed_out"
+    description: "Number of tasks in state ``awaiting_event`` that the scheduler resumed with a
+    timeout error because no matching event was stored before their timeout passed"
+    type: "counter"
+    legacy_name: "-"
+    name_variables: []
+
   - name: "deadline_alerts.deadline_created"
     description: "Number of deadline alerts created for a Dag run"
     type: "counter"
@@ -790,6 +804,12 @@ metrics:
     description: "Number of tasks waiting for human input in a given Dag."
     type: "gauge"
     legacy_name: "ti.awaiting_input.{queue}.{dag_id}.{task_id}"
+    name_variables: ["queue", "dag_id", "task_id"]
+
+  - name: "ti.awaiting_event"
+    description: "Number of tasks waiting for an external event in a given Dag."
+    type: "gauge"
+    legacy_name: "ti.awaiting_event.{queue}.{dag_id}.{task_id}"
     name_variables: ["queue", "dag_id", "task_id"]
 
   - name: "ol.event.size"

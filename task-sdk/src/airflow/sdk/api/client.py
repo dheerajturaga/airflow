@@ -76,6 +76,7 @@ from airflow.sdk.api.datamodels._generated import (
     TaskStateStorePutBody,
     TaskStateStoreResponse,
     TerminalStateNonSuccess,
+    TIAwaitingEventStatePayload,
     TIAwaitingInputStatePayload,
     TIDeferredStatePayload,
     TIEnterRunningPayload,
@@ -99,6 +100,7 @@ from airflow.sdk.configuration import conf
 from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
+    AwaitEventTask,
     CreateHITLDetailPayload,
     DRCount,
     ErrorResponse,
@@ -357,6 +359,13 @@ class TaskInstanceOperations:
         """Tell the API server that this TI is parked awaiting human input (Human-in-the-loop)."""
         body = TIAwaitingInputStatePayload(**msg.model_dump(exclude_unset=True, exclude={"type"}))
         self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json())
+
+    def await_event(self, id: uuid.UUID, msg: AwaitEventTask):
+        """Tell the API server that this TI is parked until a matching event arrives."""
+        body = TIAwaitingEventStatePayload(**msg.model_dump(exclude_unset=True, exclude={"type"}))
+        # The server rejects an explicit null where it defaults to an empty mapping (next_kwargs, the
+        # subscription's match), so a field the message left out is left out here as well.
+        self.client.patch(f"task-instances/{id}/state", content=body.model_dump_json(exclude_none=True))
 
     def reschedule(self, id: uuid.UUID, msg: RescheduleTask):
         """Tell the API server that this TI has been reschduled."""

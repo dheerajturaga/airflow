@@ -38,6 +38,9 @@ ACTIVE_STATES = {
     # awaiting_input task is *never* counted against pool slots: an open-ended human wait should
     # not reserve one.
     TaskInstanceState.AWAITING_INPUT,
+    # AWAITING_EVENT is accounted exactly like AWAITING_INPUT: an open-ended wait for an external
+    # event must not reserve a pool slot or a ``max_active_tasks`` slot either.
+    TaskInstanceState.AWAITING_EVENT,
 }
 
 # In order to be able to get queued a task must have one of these states

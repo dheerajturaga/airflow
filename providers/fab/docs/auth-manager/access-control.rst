@@ -504,6 +504,14 @@ Stable API Permissions
      - POST
      - DAGs.can_edit, DAG Runs.can_edit
      - User
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits``
+     - GET
+     - Events.can_read
+     - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/hitlDetails``
      - GET
      - DAGs.can_read
@@ -632,6 +640,14 @@ Stable API Permissions
      - PATCH
      - DAGs.can_edit, DAG Runs.can_edit, Task Instances.can_edit
      - User
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait``
+     - GET
+     - DAGs.can_read, DAG Runs.can_read, Task Instances.can_read
+     - Viewer
+   * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait``
+     - GET
+     - Events.can_read
+     - Viewer
    * - ``/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/hitlDetails``
      - GET
      - DAGs.can_read

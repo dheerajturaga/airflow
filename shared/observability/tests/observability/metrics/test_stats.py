@@ -750,7 +750,7 @@ class TestLegacyExport:
             tags={"operator_name": "EmptyOperator", "dag_id": "test_dag"},
         )
 
-    @pytest.mark.parametrize("stat", ["ti.scheduled", "ti.awaiting_input"])
+    @pytest.mark.parametrize("stat", ["ti.scheduled", "ti.awaiting_input", "ti.awaiting_event"])
     def test_gauge_emits_both_when_legacy_name_exists(self, mock_backend, stat):
         airflow_shared.observability.metrics.stats.gauge(
             stat,

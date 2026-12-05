@@ -188,6 +188,7 @@ Task Instance Events
 - ``scheduled``: Task instance is scheduled
 - ``deferred``: Task instance is deferred (waiting for trigger)
 - ``awaiting_input``: Task instance is waiting for human input (Human-in-the-loop)
+- ``awaiting_event``: Task instance is waiting for an event
 - ``restarting``: Task instance is restarting
 - ``removed``: Task instance was removed
 

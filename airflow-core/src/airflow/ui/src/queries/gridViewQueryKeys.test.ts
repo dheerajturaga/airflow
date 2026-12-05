@@ -18,9 +18,9 @@
  */
 import { describe, expect, it } from "vitest";
 
-import { useGridServiceGetDagStructureKey } from "openapi/queries";
+import { useEventServiceGetEventWaitsKey, useGridServiceGetDagStructureKey } from "openapi/queries";
 
-import { gridQueryKeys } from "./gridViewQueryKeys";
+import { gridQueryKeys, tiPerAttemptQueryKeys } from "./gridViewQueryKeys";
 
 describe("gridQueryKeys", () => {
   it("includes the Dag structure key so structure refreshes on invalidation instead of polling", () => {
@@ -35,5 +35,12 @@ describe("gridQueryKeys", () => {
     keys.forEach((key) => {
       expect(key[1]).toMatchObject({ dagId: "dag_1" });
     });
+  });
+});
+
+describe("tiPerAttemptQueryKeys", () => {
+  // Marking a waiting task instance keeps its id, so only an invalidation makes its wait panel read again.
+  it("includes the event wait key so a change to a task instance refreshes what it waited for", () => {
+    expect(tiPerAttemptQueryKeys.some((key) => key[0] === useEventServiceGetEventWaitsKey)).toBe(true);
   });
 });

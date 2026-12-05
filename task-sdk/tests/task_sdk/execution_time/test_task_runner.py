@@ -62,7 +62,9 @@ from airflow.sdk import (
     BaseOperator,
     BaseOperatorLink,
     Connection,
+    EventSubscription,
     ExternalClearTarget,
+    FromRun,
     dag as dag_decorator,
     get_current_context,
     task as task_decorator,
@@ -82,6 +84,7 @@ from airflow.sdk.api.datamodels._generated import (
     PreviousTIResponse,
     TaskInstance,
     TaskInstanceState,
+    TIEventWaitSubscription,
     TIRunContext,
 )
 from airflow.sdk.bases.operator import ExecutorSafeguard
@@ -118,6 +121,7 @@ from airflow.sdk.execution_time.comms import (
     AssetEventsResult,
     AssetResult,
     AssetsByAliasResult,
+    AwaitEventTask,
     BundleInfo,
     ClearAssetStateStoreByName,
     ClearTaskStateStore,
@@ -211,7 +215,7 @@ from airflow.sdk.execution_time.task_runner import (
 )
 from airflow.sdk.execution_time.xcom import XCom
 from airflow.sdk.importers import DagSourceCode
-from airflow.sdk.serde import deserialize
+from airflow.sdk.serde import deserialize, serialize as serde_serialize
 from airflow.sdk.state import BaseStoreBackend
 from airflow.triggers.base import BaseEventTrigger, BaseTrigger, TriggerEvent
 from airflow.triggers.callback import CallbackTrigger
@@ -1987,6 +1991,132 @@ def test_resume_from_deferred(time_machine, create_runtime_ti, mock_supervisor_c
     assert ti.state == TaskInstanceState.SUCCESS
 
     spy_agency.assert_spy_called_with(spy, mock.ANY, event=instant)
+
+
+class _WaitForCheckSuiteOperator(BaseOperator):
+    """Park until the check suite of the pull request named in the run conf has completed."""
+
+    def __init__(self, *, timeout=None, **kwargs):
+        super().__init__(**kwargs)
+        self.wait_timeout = timeout
+        self.resume_calls: list[dict[str, Any]] = []
+
+    def execute(self, context):
+        self.wait_for_event(
+            subscription=EventSubscription(
+                source="github",
+                type="check_suite.completed",
+                match={"repo": "apache/airflow", "pr": FromRun("pr_number")},
+            ),
+            timeout=self.wait_timeout,
+            method_name="execute_complete",
+            kwargs={"requested_at": timezone.datetime(2024, 11, 22)},
+        )
+
+    def execute_complete(self, context, event, **kwargs):
+        self.resume_calls.append({"event": event, **kwargs})
+        return event["id"]
+
+
+@pytest.mark.parametrize(
+    ("timeout", "expected_timeout"),
+    [
+        pytest.param(None, None, id="no-timeout"),
+        pytest.param(timedelta(minutes=5), timedelta(minutes=5), id="timedelta"),
+        pytest.param(90, timedelta(seconds=90), id="int-seconds"),
+        pytest.param(1.5, timedelta(seconds=1.5), id="float-seconds"),
+    ],
+)
+def test_run_wait_for_event_parks_the_task(
+    create_runtime_ti, mock_supervisor_comms, timeout, expected_timeout
+):
+    task = _WaitForCheckSuiteOperator(task_id="wait", timeout=timeout)
+    ti = create_runtime_ti(dag_id="wait_for_event_run", task=task, conf={"pr_number": 42})
+
+    state, msg, error = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    expected_msg = AwaitEventTask(
+        timeout=expected_timeout,
+        next_method="execute_complete",
+        next_kwargs=serde_serialize({"requested_at": timezone.datetime(2024, 11, 22)}),
+        subscription=TIEventWaitSubscription(
+            source="github",
+            type="check_suite.completed",
+            # The run conf entry is an int; event keys are strings.
+            match={"repo": "apache/airflow", "pr": "42"},
+        ),
+    )
+    assert (state, ti.state, error) == (
+        TaskInstanceState.AWAITING_EVENT,
+        TaskInstanceState.AWAITING_EVENT,
+        None,
+    )
+    assert msg == expected_msg
+    assert msg.state == "awaiting_event"
+    mock_supervisor_comms.send.assert_any_call(expected_msg)
+
+
+@pytest.mark.parametrize(
+    ("run_conf", "message"),
+    [
+        pytest.param(None, "the Dag run conf has no entry 'pr_number'", id="no-conf"),
+        pytest.param({"pr_number": 4.2}, "must be a string or an integer, got float", id="float"),
+        # The API server would answer these with 422, which does not fail the task.
+        pytest.param(
+            {"pr_number": "4" * 16384}, "more than the 16384 bytes the keys of an event can have", id="size"
+        ),
+        pytest.param({"pr_number": "4\x002"}, "holds the NUL character (U+0000)", id="nul"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("should_retry", "expected_state"),
+    [(True, TaskInstanceState.UP_FOR_RETRY), (False, TaskInstanceState.FAILED)],
+)
+def test_wait_for_event_with_a_match_it_cannot_send_fails_the_task(
+    create_runtime_ti, mock_supervisor_comms, run_conf, message, should_retry, expected_state
+):
+    task = _WaitForCheckSuiteOperator(task_id="wait")
+    ti = create_runtime_ti(dag_id="wait_for_event_run", task=task, conf=run_conf, should_retry=should_retry)
+
+    state, msg, error = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert state == expected_state
+    assert isinstance(error, ValueError)
+    assert message in str(error)
+    assert not isinstance(msg, AwaitEventTask)
+    sent = [
+        sent_msg
+        for sent_call in mock_supervisor_comms.send.call_args_list
+        for sent_msg in (*sent_call.args, *sent_call.kwargs.values())
+    ]
+    assert sent
+    assert not any(isinstance(sent_msg, AwaitEventTask) for sent_msg in sent)
+
+
+def test_resume_from_awaiting_event_calls_the_method_with_the_event(create_runtime_ti, mock_supervisor_comms):
+    task = _WaitForCheckSuiteOperator(task_id="wait")
+    ti = create_runtime_ti(dag_id="wait_for_event_run", task=task, conf={"pr_number": "42"})
+    _, park_msg, _ = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+    assert isinstance(park_msg, AwaitEventTask)
+
+    event = {
+        "id": 7,
+        "source": "github",
+        "type": "check_suite.completed",
+        "keys": {"repo": "apache/airflow", "pr": "42"},
+        "payload": {"conclusion": "success"},
+        "occurred_at": None,
+        "received_at": timezone.datetime(2024, 11, 22, 12, 0),
+    }
+    # What the API server hands back when the task is resumed: the kwargs it stored when the task
+    # parked, with the event added under ``event``.
+    ti._ti_context_from_server.next_method = park_msg.next_method
+    ti._ti_context_from_server.next_kwargs = {**park_msg.next_kwargs, "event": serde_serialize(event)}
+
+    state, _, error = run(ti, context=ti.get_template_context(), log=mock.MagicMock())
+
+    assert (state, error) == (TaskInstanceState.SUCCESS, None)
+    assert task.resume_calls == [{"event": event, "requested_at": timezone.datetime(2024, 11, 22)}]
 
 
 def test_run_basic_skipped(time_machine, create_runtime_ti, mock_supervisor_comms):

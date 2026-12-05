@@ -314,10 +314,12 @@ def clear_db_events():
         Event,
         EventDagRunQueue,
         EventSubscriptionModel,
+        EventWait,
         dag_run_event_association_table,
     )
 
     with create_session() as session:
+        session.execute(delete(EventWait))
         session.execute(delete(dag_run_event_association_table))
         session.execute(delete(EventDagRunQueue))
         session.execute(delete(EventSubscriptionModel))

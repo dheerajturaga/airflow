@@ -70,6 +70,7 @@ from airflow.api_fastapi.execution_api.versions.v2026_10_30 import (
 )
 from airflow.api_fastapi.execution_api.versions.v2026_12_01 import RemoveStringTriggerKwargs
 from airflow.api_fastapi.execution_api.versions.v2027_02_28 import (
+    AddAwaitingEventStatePayload,
     AddCallbackStateEndpoint,
     AddDagProcessorJobEndpoints,
     AddExecutionTimeoutToTIRunContext,
@@ -92,6 +93,7 @@ bundle = VersionBundle(
         ResolveOmittedXComMapIndexByTaskDefinition,
         ResolveCallbackTokenTeam,
         AddTriggeringEventsToDagRun,
+        AddAwaitingEventStatePayload,
     ),
     Version("2026-12-01", RemoveStringTriggerKwargs),
     Version(

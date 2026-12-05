@@ -64,6 +64,7 @@ from airflow.api_fastapi.execution_api.datamodels.taskinstance import (
     TaskBreadcrumbsResponse,
     TaskStatesResponse,
     TerminalStateNonSuccess,
+    TIAwaitingEventStatePayload,
     TIAwaitingInputStatePayload,
     TIDeferredStatePayload,
     TIEnterRunningPayload,
@@ -97,6 +98,7 @@ from airflow.api_fastapi.execution_api.services.task_instances import (
 )
 from airflow.api_fastapi.execution_api.versions.v2026_10_30 import IdentifyArchivedTaskStateUpdates
 from airflow.configuration import conf
+from airflow.events.waits import find_matching_event, resume_with_event, upsert_event_wait
 from airflow.exceptions import InvalidPartitionKeyError, TaskNotFound
 from airflow.models.asset import AssetActive, AssetEvent
 from airflow.models.base import ID_LEN
@@ -690,6 +692,8 @@ def ti_update_state(
             "retry_reason",
             "loop_decision",
             "external_clear_target",
+            "timeout",
+            "subscription",
         },
         exclude_unset=True,
     )
@@ -1041,6 +1045,49 @@ def _create_ti_state_update_query_and_update_state(
                 trigger_timeout=timeout,
             )
             updated_state = TaskInstanceState.AWAITING_INPUT
+    elif isinstance(ti_patch_payload, TIAwaitingEventStatePayload):
+        # Park the task until a matching event is stored. No trigger is created: the scheduler
+        # resumes the task from its event wait sweeps, and the optional deadline is stored on the
+        # existing trigger_timeout column.
+        #
+        # Fixed lock order (TaskInstance -> event_wait), matching both sweeps; event rows are never
+        # locked.
+        ti = session.scalars(select(TI).where(TI.id == task_instance_id).with_for_update(of=TI)).one()
+        subscription = ti_patch_payload.subscription
+        wait = upsert_event_wait(
+            task_instance=ti,
+            dag_run=ti.dag_run,
+            source=subscription.source,
+            type=subscription.type,
+            match=subscription.match,
+            session=session,
+        )
+        # Looked up last, so the window in which an event can be stored unseen before the commit
+        # stays small; the resolve sweep re-reads that window.
+        event = find_matching_event(wait, session=session)
+        if event is not None:
+            # A matching event is already stored, so no sweep would ever look at it again for this
+            # wait: resume instead of parking. next_method/next_kwargs go onto the task instance
+            # first because handle_event_submit adds the event to the stored next_kwargs.
+            ti.next_method = ti_patch_payload.next_method
+            ti.next_kwargs = ti_patch_payload.next_kwargs
+            resume_with_event(wait, event, task_instance=ti, session=session)
+            query = update(TI).where(TI.id == task_instance_id).values(state=TaskInstanceState.SCHEDULED)
+            updated_state = TaskInstanceState.SCHEDULED
+        else:
+            timeout = None
+            if ti_patch_payload.timeout is not None:
+                timeout = timezone.utcnow() + ti_patch_payload.timeout
+
+            query = update(TI).where(TI.id == task_instance_id)
+            query = query.values(
+                state=TaskInstanceState.AWAITING_EVENT,
+                trigger_id=None,
+                next_method=ti_patch_payload.next_method,
+                next_kwargs=ti_patch_payload.next_kwargs,
+                trigger_timeout=timeout,
+            )
+            updated_state = TaskInstanceState.AWAITING_EVENT
     elif isinstance(ti_patch_payload, TIRescheduleStatePayload):
         # Quick check for poke_interval isn't immediately over MySQL's TIMESTAMP limit.
         # This check is only rudimentary to catch trivial user errors, e.g. mistakenly

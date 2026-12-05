@@ -70,8 +70,10 @@ if TYPE_CHECKING:
     from typing import Self, TypeAlias, TypeVar
 
     from pendulum.tz.timezone import FixedTimezone, Timezone
+    from sqlalchemy.orm import Session
     from typing_extensions import TypeIs
 
+    from airflow.events.waits import EventReadingState
     from airflow.models.taskinstance import TaskInstance as SchedulerTaskInstance
     from airflow.sdk.api.datamodels._generated import DagRunType
     from airflow.sdk.definitions.decorators import TaskDecoratorCollection
@@ -1310,6 +1312,7 @@ class DAG:
         from unittest.mock import patch
 
         from airflow import settings
+        from airflow.events.waits import EventReadingState
         from airflow.models.dagrun import DagRun, get_or_create_dagrun
         from airflow.sdk import DagRunState, timezone
         from airflow.serialization.definitions.dag import SerializedDAG
@@ -1459,6 +1462,8 @@ class DAG:
                 executor = ExecutorLoader.get_default_executor()
                 executor.start()
 
+            logged_event_waits: set[UUID] = set()
+            event_reading_state = EventReadingState()
             while dr.state == DagRunState.RUNNING:
                 session.expire_all()
                 schedulable_tis, _ = dr.update_state(session=session)
@@ -1472,12 +1477,27 @@ class DAG:
                 all_tis = set(dr.get_task_instances(session=session))
                 scheduled_tis = {x for x in all_tis if x.state == TaskInstanceState.SCHEDULED}
                 awaiting_input_tis = {x for x in all_tis if x.state == TaskInstanceState.AWAITING_INPUT}
+                awaiting_event_tis = {x for x in all_tis if x.state == TaskInstanceState.AWAITING_EVENT}
                 ids_unrunnable = (
                     {x for x in all_tis if x.state not in FINISHED_STATES}
                     - scheduled_tis
                     - awaiting_input_tis
+                    - awaiting_event_tis
                 )
-                if not scheduled_tis and awaiting_input_tis:
+                if not scheduled_tis and awaiting_event_tis:
+                    # Only the scheduler resumes a task that waits for an event, and none runs
+                    # here, so the loop does that work for this run: it looks for matching events
+                    # registered from outside (the REST API of an api-server sharing this metadata
+                    # DB) and applies the timeout of each wait.
+                    waits_resumed = _resume_event_waits(dr.id, state=event_reading_state, session=session)
+                    new_waits = {x.id for x in awaiting_event_tis} - logged_event_waits
+                    if new_waits and not waits_resumed:
+                        _log_event_waits(new_waits, session=session)
+                        logged_event_waits.update(new_waits)
+                    session.commit()
+                    if not waits_resumed:
+                        time.sleep(1)
+                elif not scheduled_tis and awaiting_input_tis:
                     # Human-in-the-loop tasks stay parked in AWAITING_INPUT: dag.test() never
                     # resolves them itself. Keep the run alive until a response recorded from
                     # outside -- the Required Actions UI or the HITL REST API of an api-server
@@ -1572,7 +1592,7 @@ def _run_task(
             log.info("[DAG TEST] running task %s", ti)
 
             from airflow.sdk.api.datamodels._generated import TaskInstance as TaskInstanceSDK
-            from airflow.sdk.execution_time.comms import DeferTask
+            from airflow.sdk.execution_time.comms import AwaitEventTask, DeferTask
             from airflow.sdk.execution_time.supervisor import run_task_in_process
             from airflow.serialization.serialized_objects import create_scheduler_operator
 
@@ -1593,7 +1613,13 @@ def _run_task(
 
             taskrun_result = run_task_in_process(ti=task_sdk_ti, task=task)
             msg = taskrun_result.msg
-            ti.set_state(taskrun_result.ti.state)
+            if isinstance(msg, AwaitEventTask):
+                # The API server stored the outcome: awaiting_event, or scheduled when an event
+                # that satisfies the wait was already there. Writing the state the task reported
+                # would put a task that was resumed at once back to waiting, for good.
+                ti.refresh_from_db()
+            else:
+                ti.set_state(taskrun_result.ti.state)
             ti.task = create_scheduler_operator(taskrun_result.ti.task)
 
             if ti.state == TaskInstanceState.DEFERRED and isinstance(msg, DeferTask) and run_triggerer:
@@ -1639,6 +1665,52 @@ def _run_task(
 
     log.info("[DAG TEST] end task task_id=%s map_index=%s", ti.task_id, map_index)
     return taskrun_result
+
+
+def _resume_event_waits(dag_run_id: int, *, state: EventReadingState, session: Session) -> bool:
+    """
+    Resume the tasks of one Dag run that wait for an event, the way the scheduler does.
+
+    A task is resumed with the earliest event that satisfies its wait, or with the timeout error
+    once its timeout has passed.
+
+    :param state: How far the events have been read, kept by the caller from one call to the next.
+    :return: Whether any task was resumed.
+    """
+    from airflow.events.waits import expire_event_waits, find_wait_matches, resume_matched_waits
+
+    matches = find_wait_matches(session=session, state=state, dag_run_id=dag_run_id)
+    resumed, unresumable = resume_matched_waits(matches, session=session)
+    for match in matches:
+        if match.ti_id not in resumed and match.ti_id not in unresumable:
+            state.move_back_before(match.pair, match.position)
+    expired = expire_event_waits(session=session, dag_run_id=dag_run_id)
+    return bool(resumed or unresumable) or any(expired)
+
+
+def _log_event_waits(ti_ids: Collection[UUID], *, session: Session) -> None:
+    from sqlalchemy import select
+
+    from airflow.models.event import EventWait
+    from airflow.models.taskinstance import TaskInstance
+
+    waits = session.execute(
+        select(
+            TaskInstance.task_id, TaskInstance.map_index, EventWait.source, EventWait.type, EventWait.match
+        )
+        .join(EventWait, EventWait.ti_id == TaskInstance.id)
+        .where(TaskInstance.id.in_(ti_ids))
+        .order_by(TaskInstance.task_id, TaskInstance.map_index)
+    )
+    for task_id, map_index, source, type, match in waits:
+        log.info(
+            "Waiting for an event for task %s (map_index=%s): source=%s type=%s match=%s",
+            task_id,
+            map_index,
+            source,
+            type,
+            match,
+        )
 
 
 def _run_inline_trigger(trigger, task_sdk_ti):

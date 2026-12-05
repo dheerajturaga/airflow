@@ -22,6 +22,7 @@ from datetime import datetime
 from pydantic import AwareDatetime, Field, JsonValue, field_validator
 
 from airflow._shared.secrets_masker import redact
+from airflow.api_fastapi.common.region import OmitsMissingRegion, RegionId, RegionIndex
 from airflow.api_fastapi.core_api.base import BaseModel, StrictBaseModel
 from airflow.events.validation import EVENT_IDENTIFIER_PATTERN, MAX_EVENT_KEYS_SIZE
 from airflow.models.base import ID_LEN
@@ -97,6 +98,18 @@ class DagRunEventReference(BaseModel):
     logical_date: datetime | None
 
 
+class TaskInstanceEventWaitReference(OmitsMissingRegion, BaseModel):
+    """Task instance serializer for event responses: a task instance whose wait an event resolved."""
+
+    dag_id: str
+    run_id: str
+    task_id: str
+    map_index: int
+    region_id: RegionId = None
+    region_index: RegionIndex = None
+    resolved_at: datetime = Field(description="When the event resumed the task instance.")
+
+
 class EventSummaryResponse(BaseModel):
     """Event serializer for the responses that list the stored events: an event without its payload."""
 
@@ -108,6 +121,12 @@ class EventSummaryResponse(BaseModel):
     occurred_at: datetime | None
     received_at: datetime
     triggered_dagruns: list[DagRunEventReference] = Field(description="The Dag runs this event started.")
+    resolved_waits: list[TaskInstanceEventWaitReference] = Field(
+        description=(
+            "The task instances that waited for an event and were resumed by this one. An earlier attempt "
+            "of a task instance that was retried or cleared since is not listed."
+        ),
+    )
 
 
 class EventResponse(EventSummaryResponse):
@@ -142,24 +161,79 @@ class EventSubscriptionResponse(BaseModel):
     dag_id: str
     task_id: str | None = Field(
         description=(
-            "Reserved for task-level subscriptions. Always `null` in this release: every subscription is "
-            "a Dag-level one of the kind `schedule`."
+            "The task that waits for the events the subscription matches, for a subscription of the kind "
+            "`wait`. `null` for a subscription of the Dag as a whole, which every one of the kind "
+            "`schedule` is."
         ),
     )
-    kind: EventSubscriptionKind
+    kind: EventSubscriptionKind = Field(
+        description=(
+            "`schedule`: a matching event starts a run of the Dag. `wait`: the task `task_id` waits for a "
+            "matching event. `cancel` is reserved and does not occur in this release."
+        ),
+    )
     source: str
     type: str
     match: dict[str, JsonValue] = Field(
         description=(
-            "Correlation key name to the value an event must carry. A value of the form "
-            '`{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is '
-            "reserved for the kinds `wait` and `cancel` and does not occur in this release."
+            "Correlation key name to the value an event must carry. A subscription of the kind `wait` can "
+            'also hold a value of the form `{"__type": "from_run", "key": "..."}`, which stands for the '
+            "value of that key in the conf of the Dag run the task waits in."
         ),
     )
     conf: dict[str, str] = Field(
-        description="Run conf name to the dotted path in the event payload it is read from."
+        description=(
+            "Run conf name to the dotted path in the event payload it is read from. Empty for the kind "
+            "`wait`, which starts no run."
+        ),
     )
     created_at: datetime
+
+
+class EventWaitResponse(OmitsMissingRegion, BaseModel):
+    """Event wait serializer for responses: what a task instance waits for, or waited for, in `awaiting_event`."""
+
+    dag_id: str
+    dag_run_id: str
+    task_id: str
+    map_index: int
+    region_id: RegionId = None
+    region_index: RegionIndex = None
+    waiting: bool = Field(description="Whether the task instance is in the state `awaiting_event` now.")
+    source: str
+    type: str
+    match: dict[str, str] = Field(
+        description=(
+            "Correlation key name to the value an event must carry. Values taken from the conf of the Dag "
+            "run are already resolved."
+        ),
+    )
+    match_after: datetime = Field(
+        description="Only an event received after this moment can resolve the wait.",
+    )
+    created_at: datetime = Field(description="When the task instance started to wait.")
+    timeout_at: datetime | None = Field(
+        description=(
+            "When the wait times out. `null` for a wait without a timeout and for a task instance that is "
+            "no longer in the state `awaiting_event`."
+        ),
+    )
+    resolved_at: datetime | None = Field(
+        description="When an event resumed the task instance. `null` while it waits and after a timeout.",
+    )
+    event_id: int | None = Field(
+        description=(
+            "The event that resumed the task instance. `null` while `resolved_at` is `null`, and again once "
+            "the event is deleted."
+        ),
+    )
+
+
+class EventWaitCollectionResponse(BaseModel):
+    """Event wait collection response."""
+
+    event_waits: list[EventWaitResponse]
+    total_entries: int
 
 
 class EventSubscriptionCollectionResponse(BaseModel):

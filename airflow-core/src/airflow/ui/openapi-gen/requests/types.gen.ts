@@ -1737,6 +1737,10 @@ export type EventResponse = {
      * The Dag runs this event started.
      */
     triggered_dagruns: Array<DagRunEventReference>;
+    /**
+     * The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.
+     */
+    resolved_waits: Array<TaskInstanceEventWaitReference>;
     payload: {
         [key: string]: JsonValue;
     };
@@ -1762,20 +1766,23 @@ export type EventSubscriptionResponse = {
     id: number;
     dag_id: string;
     /**
-     * Reserved for task-level subscriptions. Always `null` in this release: every subscription is a Dag-level one of the kind `schedule`.
+     * The task that waits for the events the subscription matches, for a subscription of the kind `wait`. `null` for a subscription of the Dag as a whole, which every one of the kind `schedule` is.
      */
     task_id: string | null;
+    /**
+     * `schedule`: a matching event starts a run of the Dag. `wait`: the task `task_id` waits for a matching event. `cancel` is reserved and does not occur in this release.
+     */
     kind: EventSubscriptionKind;
     source: string;
     type: string;
     /**
-     * Correlation key name to the value an event must carry. A value of the form `{"__type": "from_run", "key": "..."}`, which stands for a value of the conf of a run, is reserved for the kinds `wait` and `cancel` and does not occur in this release.
+     * Correlation key name to the value an event must carry. A subscription of the kind `wait` can also hold a value of the form `{"__type": "from_run", "key": "..."}`, which stands for the value of that key in the conf of the Dag run the task waits in.
      */
     match: {
         [key: string]: JsonValue;
     };
     /**
-     * Run conf name to the dotted path in the event payload it is read from.
+     * Run conf name to the dotted path in the event payload it is read from. Empty for the kind `wait`, which starts no run.
      */
     conf: {
         [key: string]: (string);
@@ -1808,6 +1815,62 @@ export type EventSummaryResponse = {
      * The Dag runs this event started.
      */
     triggered_dagruns: Array<DagRunEventReference>;
+    /**
+     * The task instances that waited for an event and were resumed by this one. An earlier attempt of a task instance that was retried or cleared since is not listed.
+     */
+    resolved_waits: Array<TaskInstanceEventWaitReference>;
+};
+
+/**
+ * Event wait collection response.
+ */
+export type EventWaitCollectionResponse = {
+    event_waits: Array<EventWaitResponse>;
+    total_entries: number;
+};
+
+/**
+ * Event wait serializer for responses: what a task instance waits for, or waited for, in `awaiting_event`.
+ */
+export type EventWaitResponse = {
+    dag_id: string;
+    dag_run_id: string;
+    task_id: string;
+    map_index: number;
+    region_id?: string;
+    region_index?: number;
+    /**
+     * Whether the task instance is in the state `awaiting_event` now.
+     */
+    waiting: boolean;
+    source: string;
+    type: string;
+    /**
+     * Correlation key name to the value an event must carry. Values taken from the conf of the Dag run are already resolved.
+     */
+    match: {
+        [key: string]: (string);
+    };
+    /**
+     * Only an event received after this moment can resolve the wait.
+     */
+    match_after: string;
+    /**
+     * When the task instance started to wait.
+     */
+    created_at: string;
+    /**
+     * When the wait times out. `null` for a wait without a timeout and for a task instance that is no longer in the state `awaiting_event`.
+     */
+    timeout_at: string | null;
+    /**
+     * When an event resumed the task instance. `null` while it waits and after a timeout.
+     */
+    resolved_at: string | null;
+    /**
+     * The event that resumed the task instance. `null` while `resolved_at` is `null`, and again once the event is deleted.
+     */
+    event_id: number | null;
 };
 
 /**
@@ -2613,6 +2676,22 @@ export type TaskInstanceCollectionResponse = {
 };
 
 /**
+ * Task instance serializer for event responses: a task instance whose wait an event resolved.
+ */
+export type TaskInstanceEventWaitReference = {
+    dag_id: string;
+    run_id: string;
+    task_id: string;
+    map_index: number;
+    region_id?: string;
+    region_index?: number;
+    /**
+     * When the event resumed the task instance.
+     */
+    resolved_at: string;
+};
+
+/**
  * TaskInstanceHistory Collection serializer for responses.
  */
 export type TaskInstanceHistoryCollectionResponse = {
@@ -2725,7 +2804,7 @@ export type TaskInstanceResponse = {
  *
  * Note that None is also allowed, so always use this in a type hint with Optional.
  */
-export type TaskInstanceState = 'removed' | 'scheduled' | 'queued' | 'running' | 'success' | 'restarting' | 'failed' | 'up_for_retry' | 'up_for_reschedule' | 'upstream_failed' | 'skipped' | 'deferred' | 'awaiting_input';
+export type TaskInstanceState = 'removed' | 'scheduled' | 'queued' | 'running' | 'success' | 'restarting' | 'failed' | 'up_for_retry' | 'up_for_reschedule' | 'upstream_failed' | 'skipped' | 'deferred' | 'awaiting_input' | 'awaiting_event';
 
 /**
  * Task Instance body for get batch.
@@ -4025,6 +4104,7 @@ export type TaskInstanceStateCount = {
     skipped: number;
     deferred: number;
     awaiting_input: number;
+    awaiting_event: number;
 };
 
 /**
@@ -5176,11 +5256,66 @@ export type GetEventResponse = EventResponse;
 
 export type GetDagEventSubscriptionsData = {
     dagId: string;
+    /**
+     * Return only the subscriptions of this kind.
+     */
+    kind?: EventSubscriptionKind | null;
     limit?: number;
     offset?: number;
 };
 
 export type GetDagEventSubscriptionsResponse = EventSubscriptionCollectionResponse;
+
+export type GetTaskInstanceEventWaitData = {
+    dagId: string;
+    dagRunId: string;
+    mapIndex: number;
+    regionId?: string | null;
+    regionIndex?: number | null;
+    taskId: string;
+};
+
+export type GetTaskInstanceEventWaitResponse = EventWaitResponse;
+
+export type GetEventWaitsData = {
+    dagId: string;
+    dagRunId: string;
+    limit?: number;
+    /**
+     * Return only the waits of the task instances with this map index.
+     */
+    mapIndex?: number | null;
+    offset?: number;
+    /**
+     * Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `created_at, resolved_at, source, type, task_id`
+     */
+    orderBy?: Array<(string)>;
+    regionId?: string | null;
+    regionIndex?: number | null;
+    /**
+     * Return only the waits an event has resolved (`true`), or only those no event has resolved (`false`): the ones still waiting and the ones that timed out.
+     */
+    resolved?: boolean | null;
+    /**
+     * Return only the waits for events of this source.
+     */
+    source?: string | null;
+    /**
+     * Return only the waits of the task instances of this task.
+     */
+    taskId?: string | null;
+    teams?: Array<(string)>;
+    /**
+     * Return only the waits for events of this type.
+     */
+    type?: string | null;
+    /**
+     * Return only the waits of task instances that are in the state `awaiting_event` now (`true`), or only those of task instances that have left it (`false`).
+     */
+    waiting?: boolean | null;
+};
+
+export type GetEventWaitsResponse = EventWaitCollectionResponse;
 
 export type GetExtraLinksData = {
     dagId: string;
@@ -8653,6 +8788,68 @@ export type $OpenApiTs = {
                  * Not Found
                  */
                 404: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/taskInstances/{task_id}/{map_index}/eventWait': {
+        get: {
+            req: GetTaskInstanceEventWaitData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventWaitResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
+                /**
+                 * Not Found
+                 */
+                404: HTTPExceptionResponse;
+                /**
+                 * Conflict
+                 */
+                409: HTTPExceptionResponse;
+                /**
+                 * Validation Error
+                 */
+                422: HTTPValidationError;
+            };
+        };
+    };
+    '/api/v2/dags/{dag_id}/dagRuns/{dag_run_id}/eventWaits': {
+        get: {
+            req: GetEventWaitsData;
+            res: {
+                /**
+                 * Successful Response
+                 */
+                200: EventWaitCollectionResponse;
+                /**
+                 * Bad Request
+                 */
+                400: HTTPExceptionResponse;
+                /**
+                 * Unauthorized
+                 */
+                401: HTTPExceptionResponse;
+                /**
+                 * Forbidden
+                 */
+                403: HTTPExceptionResponse;
                 /**
                  * Validation Error
                  */

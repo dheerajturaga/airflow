@@ -22,7 +22,11 @@ import { expect, it } from "vitest";
 
 import { server } from "src/mocks/server";
 import { Wrapper } from "src/utils/Wrapper";
-import { useAutoRefresh } from "src/utils/query";
+import { isStatePending, useAutoRefresh } from "src/utils/query";
+
+it("keeps a page refreshing while a task instance waits for an event", () => {
+  expect(isStatePending("awaiting_event")).toBe(true);
+});
 
 it("refreshes when pending runs exist without fetching any of them", async () => {
   const autoRefreshInterval = 5;

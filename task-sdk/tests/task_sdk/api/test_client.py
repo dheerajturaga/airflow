@@ -20,7 +20,7 @@ from __future__ import annotations
 import contextlib
 import json
 import pickle
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 from unittest import mock
 
@@ -50,6 +50,7 @@ from airflow.sdk.api.datamodels._generated import (
     LoopDecisionPayload,
     TaskStateStoreResponse,
     TerminalTIState,
+    TIEventWaitSubscription,
     VariableResponse,
     XComResponse,
     XComSequenceSliceResponse,
@@ -57,6 +58,7 @@ from airflow.sdk.api.datamodels._generated import (
 from airflow.sdk.exceptions import ErrorType, TaskAlreadyRunningError
 from airflow.sdk.execution_time.comms import (
     AssetsByAliasResult,
+    AwaitEventTask,
     DeferTask,
     ErrorResponse,
     OKResponse,
@@ -74,8 +76,6 @@ MAP_INDEX_UNRESOLVED_SERVER_HEADERS = {"Airflow-API-Version": "2026-10-30"}
 
 @pytest.fixture
 def ca_file(tmp_path):
-    from datetime import timedelta
-
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.hazmat.primitives.asymmetric import ec
@@ -761,6 +761,76 @@ class TestTaskInstanceOperations:
 
         client = make_client(transport=httpx2.MockTransport(handle_request))
         client.task_instances.defer(ti_id, msg)
+
+    @pytest.mark.parametrize(
+        ("msg", "expected_body"),
+        [
+            pytest.param(
+                AwaitEventTask(
+                    timeout=timedelta(minutes=5),
+                    next_method="execute_complete",
+                    next_kwargs={"attempt": 1, "note": None},
+                    rendered_map_index="pr-42",
+                    subscription=TIEventWaitSubscription(
+                        source="github", type="check_suite.completed", match={"pr": "42"}
+                    ),
+                ),
+                {
+                    "state": "awaiting_event",
+                    "timeout": "PT5M",
+                    "next_method": "execute_complete",
+                    "next_kwargs": {"attempt": 1, "note": None},
+                    "rendered_map_index": "pr-42",
+                    "subscription": {
+                        "source": "github",
+                        "type": "check_suite.completed",
+                        "match": {"pr": "42"},
+                    },
+                },
+                id="every-field",
+            ),
+            pytest.param(
+                AwaitEventTask(
+                    next_method="execute_complete",
+                    subscription=TIEventWaitSubscription(source="github", type="check_suite.completed"),
+                ),
+                {
+                    "state": "awaiting_event",
+                    "next_method": "execute_complete",
+                    "subscription": {"source": "github", "type": "check_suite.completed", "match": {}},
+                },
+                id="required-fields-only",
+            ),
+            pytest.param(
+                # A language SDK may send null for these two; the server only accepts a mapping.
+                AwaitEventTask(
+                    next_method="execute_complete",
+                    next_kwargs=None,
+                    subscription=TIEventWaitSubscription(
+                        source="github", type="check_suite.completed", match=None
+                    ),
+                ),
+                {
+                    "state": "awaiting_event",
+                    "next_method": "execute_complete",
+                    "subscription": {"source": "github", "type": "check_suite.completed"},
+                },
+                id="nulls-are-left-out",
+            ),
+        ],
+    )
+    def test_task_instance_await_event(self, msg, expected_body):
+        ti_id = uuid6.uuid7()
+        requests: list[tuple[str, str, dict]] = []
+
+        def handle_request(request: httpx2.Request) -> httpx2.Response:
+            requests.append((request.method, request.url.path, json.loads(request.read())))
+            return httpx2.Response(status_code=204)
+
+        client = make_client(transport=httpx2.MockTransport(handle_request))
+        client.task_instances.await_event(ti_id, msg)
+
+        assert requests == [("PATCH", f"/task-instances/{ti_id}/state", expected_body)]
 
     def test_task_instance_reschedule(self):
         # Simulate a successful response from the server that reschedules a task

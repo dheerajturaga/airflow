@@ -23,6 +23,7 @@ import {
   LuCheck,
   LuCircleDashed,
   LuCircleFadingArrowUp,
+  LuRadioTower,
   LuRedo2,
   LuUserRoundPen,
 } from "react-icons/lu";
@@ -38,6 +39,8 @@ export const StateIcon = ({ state, ...rest }: Props) => {
   // false positive eslint - we have a default.
   // eslint-disable-next-line @typescript-eslint/switch-exhaustiveness-check
   switch (state) {
+    case "awaiting_event":
+      return <LuRadioTower {...rest} />;
     case "awaiting_input":
       return <LuUserRoundPen {...rest} />;
     case "deferred":

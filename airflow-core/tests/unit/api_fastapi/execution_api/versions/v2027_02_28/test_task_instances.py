@@ -20,9 +20,11 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import select
 
 from airflow._shared.timezones import timezone
-from airflow.models.event import Event
+from airflow.models.event import Event, EventWait
+from airflow.models.taskinstance import TaskInstance
 from airflow.providers.standard.operators.empty import EmptyOperator
 from airflow.sdk import task
 from airflow.utils.state import State
@@ -176,3 +178,52 @@ class TestTriggeringEventsBackwardCompat:
         assert response.json()["run_id"] == "run1"
         assert response.json()["run_type"] == "event_triggered"
         assert response.json()["triggering_events"] == []
+
+
+@pytest.mark.parametrize("version", ["2026-12-01", "2027-02-28"])
+def test_awaiting_event_schema_by_version(client, version):
+    response = client.get(f"/execution/openapi.json?version={version}")
+    assert response.status_code == 200
+    schemas = response.json()["components"]["schemas"]
+    added = version == "2027-02-28"
+    assert ("awaiting_event" in schemas["IntermediateTIState"]["enum"]) is added
+    assert ("TIEventWaitSubscription" in schemas) is added
+    assert ("subscription" in schemas.get("TIAwaitingEventStatePayload", {}).get("properties", {})) is added
+
+
+class TestAwaitingEventStateBackwardCompat:
+    def setup_method(self):
+        clear_db_events()
+        clear_db_runs()
+
+    def teardown_method(self):
+        clear_db_events()
+        clear_db_runs()
+
+    @pytest.mark.parametrize(
+        ("version", "expected_status", "expected_state"),
+        [
+            pytest.param("2026-12-01", 422, State.RUNNING, id="version-before"),
+            pytest.param("2027-02-28", 204, State.AWAITING_EVENT, id="version-that-added-it"),
+        ],
+    )
+    def test_park_is_accepted_from_the_version_that_added_it(
+        self, client, session, create_task_instance, version, expected_status, expected_state
+    ):
+        ti = create_task_instance(task_id="wait_for_checks", state=State.RUNNING, session=session)
+        session.commit()
+        client.headers["Airflow-API-Version"] = version
+
+        response = client.patch(
+            f"/execution/task-instances/{ti.id}/state",
+            json={
+                "state": "awaiting_event",
+                "next_method": "execute_complete",
+                "subscription": {"source": "github", "type": "check_suite.completed"},
+            },
+        )
+
+        assert response.status_code == expected_status
+        session.expire_all()
+        assert session.get(TaskInstance, ti.id).state == expected_state
+        assert len(session.scalars(select(EventWait)).all()) == (1 if expected_status == 204 else 0)

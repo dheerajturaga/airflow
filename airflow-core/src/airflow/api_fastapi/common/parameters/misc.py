@@ -151,6 +151,7 @@ state_priority: list[None | TaskInstanceState] = [
     TaskInstanceState.RESTARTING,
     TaskInstanceState.DEFERRED,
     TaskInstanceState.AWAITING_INPUT,
+    TaskInstanceState.AWAITING_EVENT,
     TaskInstanceState.QUEUED,
     TaskInstanceState.SCHEDULED,
     None,

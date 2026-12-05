@@ -6621,6 +6621,7 @@ components:
       - skipped
       - deferred
       - awaiting_input
+      - awaiting_event
       title: TaskInstanceState
       description: 'All possible states that a Task Instance can be in.
 
@@ -6670,6 +6671,9 @@ components:
         awaiting_input:
           type: integer
           title: Awaiting Input
+        awaiting_event:
+          type: integer
+          title: Awaiting Event
       type: object
       required:
       - no_status
@@ -6686,6 +6690,7 @@ components:
       - skipped
       - deferred
       - awaiting_input
+      - awaiting_event
       title: TaskInstanceStateCount
       description: TaskInstance serializer for responses.
     TaskInstancesLogResponse:

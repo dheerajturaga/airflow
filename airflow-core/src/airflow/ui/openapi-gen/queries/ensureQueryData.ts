@@ -2,7 +2,7 @@
 
 import { type QueryClient } from "@tanstack/react-query";
 import { AssetService, AssetStateStoreService, AuthLinksService, BackfillService, CalendarService, ConfigService, ConnectionService, DagBundleService, DagRunService, DagService, DagSourceService, DagStatsService, DagVersionService, DagWarningService, DashboardService, DeadlinesService, DependenciesService, DurableExecutionService, EventLogService, EventService, ExperimentalService, ExtraLinksService, GanttService, GridService, ImportErrorService, JobService, LoginService, MonitorService, PartitionedDagRunService, PluginService, PoolService, ProviderService, StructureService, TaskInstanceService, TaskService, TaskStateStoreService, TeamsService, TriggerService, VariableService, VersionService, XcomService } from "../requests/services.gen";
-import { DagRunState, DagSchedulingState, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
+import { DagRunState, DagSchedulingState, EventSubscriptionKind, ReprocessBehavior, TriggerKind, TriggerStatus } from "../requests/types.gen";
 import * as Common from "./common";
 /**
 * Get Assets
@@ -1189,16 +1189,84 @@ export const ensureUseEventServiceGetEventData = (queryClient: QueryClient, { ev
 * Get the event subscriptions of a Dag, as the Dag processor last stored them.
 * @param data The data for the request.
 * @param data.dagId
+* @param data.kind Return only the subscriptions of this kind.
 * @param data.limit
 * @param data.offset
 * @returns EventSubscriptionCollectionResponse Successful Response
 * @throws ApiError
 */
-export const ensureUseEventServiceGetDagEventSubscriptionsData = (queryClient: QueryClient, { dagId, limit, offset }: {
+export const ensureUseEventServiceGetDagEventSubscriptionsData = (queryClient: QueryClient, { dagId, kind, limit, offset }: {
   dagId: string;
+  kind?: EventSubscriptionKind;
   limit?: number;
   offset?: number;
-}) => queryClient.ensureQueryData({ queryKey: Common.UseEventServiceGetDagEventSubscriptionsKeyFn({ dagId, limit, offset }), queryFn: () => EventService.getDagEventSubscriptions({ dagId, limit, offset }) });
+}) => queryClient.ensureQueryData({ queryKey: Common.UseEventServiceGetDagEventSubscriptionsKeyFn({ dagId, kind, limit, offset }), queryFn: () => EventService.getDagEventSubscriptions({ dagId, kind, limit, offset }) });
+/**
+* Get Task Instance Event Wait
+* Get the event a task instance waits for, or last waited for, in the state `awaiting_event`.
+*
+* The wait of the current attempt is returned: while the task instance waits, and afterwards with the
+* event that resumed it. A task instance that never waited for an event has none (404).
+* @param data The data for the request.
+* @param data.dagId
+* @param data.dagRunId
+* @param data.taskId
+* @param data.mapIndex
+* @param data.regionId
+* @param data.regionIndex
+* @returns EventWaitResponse Successful Response
+* @throws ApiError
+*/
+export const ensureUseEventServiceGetTaskInstanceEventWaitData = (queryClient: QueryClient, { dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }: {
+  dagId: string;
+  dagRunId: string;
+  mapIndex: number;
+  regionId?: string;
+  regionIndex?: number;
+  taskId: string;
+}) => queryClient.ensureQueryData({ queryKey: Common.UseEventServiceGetTaskInstanceEventWaitKeyFn({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }), queryFn: () => EventService.getTaskInstanceEventWait({ dagId, dagRunId, mapIndex, regionId, regionIndex, taskId }) });
+/**
+* Get Event Waits
+* Get the event waits of the current attempt of task instances.
+*
+* A wait is what a task instance waits for, or last waited for, in the state `awaiting_event`. Use
+* `~` as `dag_id` or `dag_run_id` to list the waits of every Dag or of every run. A task instance
+* that never waited for an event has no wait, so asking for one by `task_id` and `map_index`
+* returns an empty list for it.
+* @param data The data for the request.
+* @param data.dagId
+* @param data.dagRunId
+* @param data.regionId
+* @param data.regionIndex
+* @param data.limit
+* @param data.offset
+* @param data.orderBy Attributes to order by, multi criteria sort is supported. Prefix with `-` for descending order. Supported attributes: `created_at, resolved_at, source, type, task_id`
+* @param data.teams
+* @param data.taskId Return only the waits of the task instances of this task.
+* @param data.mapIndex Return only the waits of the task instances with this map index.
+* @param data.source Return only the waits for events of this source.
+* @param data.type Return only the waits for events of this type.
+* @param data.resolved Return only the waits an event has resolved (`true`), or only those no event has resolved (`false`): the ones still waiting and the ones that timed out.
+* @param data.waiting Return only the waits of task instances that are in the state `awaiting_event` now (`true`), or only those of task instances that have left it (`false`).
+* @returns EventWaitCollectionResponse Successful Response
+* @throws ApiError
+*/
+export const ensureUseEventServiceGetEventWaitsData = (queryClient: QueryClient, { dagId, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, resolved, source, taskId, teams, type, waiting }: {
+  dagId: string;
+  dagRunId: string;
+  limit?: number;
+  mapIndex?: number;
+  offset?: number;
+  orderBy?: string[];
+  regionId?: string;
+  regionIndex?: number;
+  resolved?: boolean;
+  source?: string;
+  taskId?: string;
+  teams?: string[];
+  type?: string;
+  waiting?: boolean;
+}) => queryClient.ensureQueryData({ queryKey: Common.UseEventServiceGetEventWaitsKeyFn({ dagId, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, resolved, source, taskId, teams, type, waiting }), queryFn: () => EventService.getEventWaits({ dagId, dagRunId, limit, mapIndex, offset, orderBy, regionId, regionIndex, resolved, source, taskId, teams, type, waiting }) });
 /**
 * Get Extra Links
 * Get extra links for task instance.

@@ -769,6 +769,26 @@ class TestDagRun:
         dr.update_state()
         assert dr.state == DagRunState.RUNNING
 
+    def test_dagrun_no_deadlock_with_awaiting_event(self, dag_maker, session):
+        with dag_maker(schedule=datetime.timedelta(days=1), session=session):
+            op1 = EmptyOperator(task_id="upstream_task")
+            op2 = EmptyOperator(task_id="wait")
+            op2.set_upstream(op1)
+
+        dr = dag_maker.create_dagrun()
+        ti_op1: TI = dr.get_task_instance(task_id=op1.task_id, session=session)
+        ti_op2: TI = dr.get_task_instance(task_id=op2.task_id, session=session)
+        ti_op1.set_state(state=TaskInstanceState.SUCCESS, session=session)
+        ti_op2.set_state(state=TaskInstanceState.AWAITING_EVENT, session=session)
+        # With a failing dependency check and nothing else to schedule, only the parked state
+        # keeps the run from being marked as deadlocked.
+        ti_op2.task.trigger_rule = "invalid"
+
+        dr.update_state(session=session)
+
+        assert dr.state == DagRunState.RUNNING
+        assert ti_op2.state == TaskInstanceState.AWAITING_EVENT
+
     def test_dagrun_no_deadlock_with_depends_on_past(self, dag_maker, session):
         with dag_maker(schedule=datetime.timedelta(days=1)):
             EmptyOperator(task_id="dop", depends_on_past=True)

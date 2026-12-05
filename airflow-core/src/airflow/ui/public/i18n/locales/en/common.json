@@ -423,6 +423,7 @@
   "startDate": "Start Date",
   "state": "State",
   "states": {
+    "awaiting_event": "Awaiting Event",
     "awaiting_input": "Awaiting Input",
     "deferred": "Deferred",
     "failed": "Failed",
@@ -487,6 +488,16 @@
   "taskInstance": {
     "additionalAttributes": "Additional Task Instance Attributes",
     "dagVersion": "Dag Version",
+    "eventWait": {
+      "endedWithoutEvent": "Ended Without an Event",
+      "match": "Match",
+      "matchAfter": "Matches Events Received After",
+      "noTimeout": "No Timeout",
+      "resolvedAt": "Resolved At",
+      "timeoutAt": "Times Out At",
+      "title": "Event Wait",
+      "waitingSince": "Waiting Since"
+    },
     "executor": "Executor",
     "executorConfig": "Executor Config",
     "hostname": "Hostname",
